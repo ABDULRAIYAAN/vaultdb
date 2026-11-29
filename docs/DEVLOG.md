@@ -379,3 +379,23 @@ Tests: the aol side has a round trip for every op, the size limit at the exact e
 README numbers: 203 tests and 6 fuzz tests, 92.0% coverage.
 
 Next: the batch record is the building block for `RENAME` (a delete and a set that must happen together) and later for real transactions. The playground is still on the old WebAssembly build.
+
+## 2026-11-29: RENAME and RENAMENX
+
+Yesterday's batch record was meant to be a building block, and `RENAME` was the first thing I wanted to build on it. `RENAME key newkey` moves a value, and its expiry, to a new name, replacing whatever was there. `RENAMENX` does the same only if the new name is free, and replies 1 or 0. The store side is `Rename` in the new `internal/store/rename.go`.
+
+Why: a rename is a delete and a set that only make sense together. Done from a client as `GET`, `SET`, `DEL`, another client can see the value under both names in between, and a crash at the wrong moment leaves it like that for good (or, the other way round, under neither name). It's also a handy primitive on its own: `RENAME job:queued job:running` hands a job along exactly once, and many clients doing `RENAMENX mine leader` means only one of them becomes leader.
+
+How it works:
+
+- Everything runs under the write lock, and the whole move goes to the log as one `BATCH` record holding a `DEL` of the old name and a `SET` of the new one. If the key has an expiry the second entry is a `SETEX` with the same absolute deadline, so the TTL carries over to the same moment instead of restarting. No new record type and no new replay code: the existing batch replay already applies both entries.
+- A missing or expired key is an error (`no such key`), like Redis, not a 0. An expired new name counts as free, so `RENAMENX` onto it works.
+- Renaming a key to itself writes nothing. `RENAME` says OK and `RENAMENX` says 0, since the new name exists (it's the same key). Redis does the same.
+- A value right at the 64 MB limit with an expiry fits in its own `SETEX`, but not in a batch that also holds both names. Then the rename is refused with the usual size error. I didn't want to fall back to two records, because that would bring back exactly the crash problem this is meant to fix.
+- In the engine both names are checked against `sql:` and `vec:`, since a rename writes both of them.
+
+Tests: the basics, replacing a key that had its own expiry, the expiry moving with the right time left and then running out, missing and expired keys, renaming to itself, empty names, and every `RENAMENX` case. A restart test checks the log grows by exactly one batch of the expected size, that refused renames write nothing, and that the values, deadlines and byte counts survive a restart and a compaction. A crash test cuts the log at every byte inside a rename and checks the key always comes back under its old name with its expiry. A race test passes one value around a ring of 8 keys with 8 goroutines renaming it one step on, while readers check with `MGET` that it is always under exactly one name, with auto-compaction running and a restart at the end. Another has 16 callers racing `RENAMENX` onto one name and checks there's exactly one winner and no loser lost its key. Engine tests cover the replies, usage errors and managed keys. I broke it five ways on purpose (two separate records instead of a batch, dropping the deadline, skipping the `NX` check, removing the same-key shortcut, and treating an expired key as live), and each one fails a test.
+
+README numbers: 211 tests and 6 fuzz tests, 92.1% coverage.
+
+Next: the playground is still on the old WebAssembly build, so it doesn't have this week's commands yet. After that, the batch record should make a first, simple `MULTI`/`EXEC` possible.

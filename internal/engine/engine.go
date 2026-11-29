@@ -32,6 +32,8 @@ const HelpText = `Commands:
   MSET <key> <value> [<key> <value> ...]   set many keys at once, all or none
   MSETNX <key> <value> [...]  the same, but only if none of the keys exist
   MGET <key> [<key> ...]      read many keys at once
+  RENAME <key> <newkey>       move a value (and its expiry) to a new name
+  RENAMENX <key> <newkey>     the same, but only if <newkey> doesn't exist
   INCR <key>  |  DECR <key>  add / take away 1 (a missing key starts at 0)
   INCRBY <key> <n>  |  DECRBY <key> <n>   add / take away n
   INCRBYFLOAT <key> <n>  add a decimal number, e.g. 2.5 or -0.75
@@ -264,6 +266,23 @@ func (e *Engine) Execute(cmd parser.Command) string {
 			}
 		}
 		return b.String()
+
+	case "RENAME", "RENAMENX":
+		if len(cmd.Args) != 2 {
+			return usage(cmd.Name + " <key> <newkey>")
+		}
+		// Both names are written: the old one is deleted, the new one set.
+		if managed(cmd.Args[0]) || managed(cmd.Args[1]) {
+			return managedError
+		}
+		ok, err := e.store.Rename(cmd.Args[0], cmd.Args[1], cmd.Name == "RENAMENX")
+		if err != nil {
+			return "(error) " + err.Error()
+		}
+		if cmd.Name == "RENAME" {
+			return "OK"
+		}
+		return boolInt(ok)
 
 	case "DEL":
 		if len(cmd.Args) != 1 {

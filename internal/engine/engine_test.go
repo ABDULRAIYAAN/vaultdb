@@ -677,3 +677,48 @@ func TestMultiKeyCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestRenameCommands(t *testing.T) {
+	e := New(store.New())
+	const managedErr = "(error) keys starting with sql: or vec: are managed by SQL and vector commands; use those instead"
+	steps := []struct{ in, want string }{
+		{`SET draft hello`, "OK"},
+		{`RENAME draft final`, "OK"},
+		{`GET draft`, "(nil)"},
+		{`GET final`, `"hello"`},
+		{`rename final final`, "OK"},
+		{`GET final`, `"hello"`},
+
+		// The expiry moves with the value; the replaced key's is dropped.
+		{`SET session abc EX 60`, "OK"},
+		{`SET keep x EX 999`, "OK"},
+		{`RENAME session keep`, "OK"},
+		{`TTL keep`, "(integer) 60"},
+		{`TTL session`, "(integer) -2"},
+		{`RENAME final keep`, "OK"},
+		{`TTL keep`, "(integer) -1"},
+
+		{`SET a 1`, "OK"},
+		{`RENAMENX a keep`, "(integer) 0"},
+		{`GET a`, `"1"`},
+		{`RENAMENX a b`, "(integer) 1"},
+		{`RENAMENX b b`, "(integer) 0"},
+		{`MGET a b`, "1) (nil)\n2) \"1\""},
+
+		{`RENAME missing x`, "(error) no such key"},
+		{`RENAMENX missing x`, "(error) no such key"},
+		{`RENAME b ""`, "(error) key must not be empty"},
+		{`RENAME`, "(error) usage: RENAME <key> <newkey>"},
+		{`RENAME a`, "(error) usage: RENAME <key> <newkey>"},
+		{`RENAMENX a b c`, "(error) usage: RENAMENX <key> <newkey>"},
+		// Managed keys can't be renamed, or renamed onto.
+		{`RENAME b sql:schema:t`, managedErr},
+		{`RENAMENX vec:x b`, managedErr},
+		{`GET b`, `"1"`},
+	}
+	for _, s := range steps {
+		if got := run(t, e, s.in); got != s.want {
+			t.Errorf("%s\n got: %s\nwant: %s", s.in, got, s.want)
+		}
+	}
+}
