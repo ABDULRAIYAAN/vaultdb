@@ -13,8 +13,8 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 | | |
 |---|---|
 | Code | about 10,400 lines of Go, plus 7,300 lines of tests |
-| Tests | 211 tests and 6 fuzz tests, all passing under Go's race detector |
-| Test coverage | 92.1% of the database packages (`internal/`) |
+| Tests | 217 tests and 6 fuzz tests, all passing under Go's race detector |
+| Test coverage | 92.2% of the database packages (`internal/`) |
 | Dependencies | none: only the Go standard library |
 | Key-value reads | 597 ns per lookup at 100,000 keys, 7.7x faster than SQLite, which in turn wins every SQL query test ([details](#vaultdb-vs-sqlite)) |
 | Durable writes | 161 µs per write with fsync, 1.4x faster than SQLite |
@@ -23,7 +23,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 
 ## Status
 
-**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
+**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `DEL` of many keys at once that deletes all of them or none, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
 
 ## Quick start
 
@@ -553,7 +553,7 @@ The decoder checks everything it reads (value count, each tag against the column
 | `GET <key>` | Read a value, or `(nil)` if missing |
 | `GETDEL <key>` | Read a value and delete the key in one step, or `(nil)` if missing. Only one client can ever get it |
 | `GETEX <key> [EX <seconds> \| PX <ms> \| EXAT <unix-seconds> \| PXAT <unix-ms> \| PERSIST]` | Read a value and change its expiry in one step. With no option it's a plain `GET`; a moment that has already passed returns the value and deletes the key |
-| `DEL <key>` | Delete a key. Returns 1 if it existed, 0 if not |
+| `DEL <key> [<key> ...]` | Delete one or more keys and reply with how many existed. Several keys are deleted all or nothing: no other client sees some gone and others not, and a crash can't delete half of them. A key listed twice counts once |
 | `MSET <key> <value> [<key> <value> ...]` | Set many keys at once, all or nothing: no other client sees some set and others not, and a crash can't keep half of them. Like `SET`, it removes any expiry. If a key is given twice, the last value wins |
 | `MSETNX <key> <value> [<key> <value> ...]` | The same, but only if none of the keys exist. 1 if it set them all, 0 (and nothing written) if any one already existed |
 | `MGET <key> [<key> ...]` | Read many keys at once, in the order given, with `(nil)` for missing ones. All are read at the same moment, so an `MSET` never shows up half done |
@@ -566,7 +566,7 @@ The decoder checks everything it reads (value count, each tag against the column
 | `SETRANGE <key> <offset> <text>` | Overwrite the value from byte `offset` on with `text` and reply with its new length. Bytes after the overwritten part are kept, and a value shorter than `offset` (or a missing key) is padded with zero bytes first. An empty `text` changes nothing and doesn't create a missing key. The offset can't be negative, and the key's expiry is kept |
 | `STRLEN <key>` | Length of the value in bytes (`café` is 5), or 0 if the key is missing |
 | `GETRANGE <key> <start> <end>` | The bytes from `start` to `end`, both included. Negative offsets count back from the end, so `0 -1` is the whole value and `-3 -1` the last three bytes. Out-of-range offsets are pulled back to the ends, and an empty range or a missing key gives `""` |
-| `EXISTS <key>` | 1 if the key exists, 0 if not |
+| `EXISTS <key> [<key> ...]` | How many of the keys exist. A key listed twice counts twice, like Redis, so `EXISTS k k` is 2 if `k` exists |
 | `EXPIRE <key> <seconds>` | Delete the key after this many seconds. 1 if the key exists, 0 if not. Zero or less deletes it now |
 | `PEXPIRE <key> <ms>` | The same, in milliseconds |
 | `EXPIREAT <key> <unix-seconds>` / `PEXPIREAT <key> <unix-ms>` | Delete the key at a set moment. A moment that has already passed deletes it now |
@@ -647,7 +647,7 @@ Length prefixes (instead of, say, one line of text per record) mean keys and val
 
 **Why two checksums?** With a single checksum over the whole record, a flipped bit in a length field would make the reader trust a wrong length before it could check anything. It could then read past the real end of the record, decide the file was cut off, and throw away every valid record after it. Verifying the small fixed-size header first means a length is only used once it is known to be correct.
 
-**Batches** are how `MSET` and `RENAME` stay all or nothing on disk. Written as separate `SET`s, a crash between the first and the last would keep some keys and lose the rest: half a transfer between two balances, say. Instead every `SET` goes inside one `BATCH` record, covered by the same two checksums as any other record. On replay the batch is either all there, or cut off and dropped as a torn write. A batch can't hold another batch, and compaction never writes one (it writes one record per key anyway), so after `COMPACT` the log has none. A build from before batches would report a log that contains one as corrupt, so don't open such a log with an older VaultDB (compact it first if you have to).
+**Batches** are how `MSET`, `RENAME` and a `DEL` of several keys stay all or nothing on disk. Written as separate `SET`s, a crash between the first and the last would keep some keys and lose the rest: half a transfer between two balances, say. Instead every `SET` goes inside one `BATCH` record, covered by the same two checksums as any other record. On replay the batch is either all there, or cut off and dropped as a torn write. A batch can't hold another batch, and compaction never writes one (it writes one record per key anyway), so after `COMPACT` the log has none. A build from before batches would report a log that contains one as corrupt, so don't open such a log with an older VaultDB (compact it first if you have to).
 
 ### How expiring keys work
 
@@ -773,6 +773,19 @@ vaultdb> RENAME job:queued x
 (error) no such key
 ```
 
+`DEL` and `EXISTS` take more than one key too. A `DEL` of several keys goes to the log as one `BATCH` of `DEL`s, holding only the keys that actually existed, so clearing out everything that belongs to one user (`DEL user:1:name user:1:email user:1:session`) can't be cut in half by a crash or seen half done by another client. If only one of the keys exists it is a plain `DEL` record, and if none do nothing is written. `EXISTS` checks all its keys under one read lock and counts a repeated key every time, the way Redis does, while `DEL` counts it once, since the second time there is nothing left to delete.
+
+```
+vaultdb> MSET user:1:name raiyaan user:1:email r@example.com
+OK
+vaultdb> EXISTS user:1:name user:1:email user:1:phone
+(integer) 2
+vaultdb> DEL user:1:name user:1:email user:1:phone
+(integer) 2
+vaultdb> EXISTS user:1:name user:1:email
+(integer) 0
+```
+
 ### How the B-tree index works
 
 Keys are kept in a **B-tree**, the structure behind the indexes in Postgres, MySQL and SQLite. Each node holds a sorted list of 31 to 63 keys, and a node with *n* keys has *n + 1* children holding the keys that fall between them:
@@ -836,6 +849,7 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 13b. `SETRANGE`: overwrite part of a value at an offset, zero-padding past the end
 - [x] 14. Multi-key commands: `MSET`, `MSETNX`, `MGET`, with all-or-nothing `BATCH` log records
 - [x] 14b. `RENAME` and `RENAMENX`: move a key and its expiry in one `BATCH` record
+- [x] 14c. `DEL` and `EXISTS` with many keys: an all-or-nothing multi-key delete in one `BATCH` record
 
 ## Author
 

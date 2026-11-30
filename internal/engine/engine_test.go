@@ -722,3 +722,40 @@ func TestRenameCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiKeyDelAndExists(t *testing.T) {
+	e := New(store.New())
+	const managedErr = "(error) keys starting with sql: or vec: are managed by SQL and vector commands; use those instead"
+	steps := []struct{ in, want string }{
+		{`MSET a 1 b 2 c 3`, "OK"},
+		{`SET session abc EX 60`, "OK"},
+		// EXISTS counts every key it's given, repeats included, like Redis.
+		{`EXISTS a b missing`, "(integer) 2"},
+		{`exists a a a`, "(integer) 3"},
+		{`EXISTS missing nobody`, "(integer) 0"},
+		{`EXISTS session`, "(integer) 1"},
+
+		// DEL counts each key it actually deleted, once.
+		{`DEL a b a missing`, "(integer) 2"},
+		{`MGET a b c`, "1) (nil)\n2) (nil)\n3) \"3\""},
+		{`del c session`, "(integer) 2"},
+		{`DEL c session`, "(integer) 0"},
+		{`COUNT`, "(integer) 0"},
+
+		{`DEL`, "(error) usage: DEL <key> [<key> ...]"},
+		{`EXISTS`, "(error) usage: EXISTS <key> [<key> ...]"},
+
+		// A managed key anywhere in a DEL refuses all of it, so x stays.
+		// Reading managed keys with EXISTS is fine, as with GET.
+		{`CREATE TABLE t (id INT PRIMARY KEY)`, "OK, table t created"},
+		{`SET x 1`, "OK"},
+		{`DEL x sql:schema:t`, managedErr},
+		{`DEL vec:docs x`, managedErr},
+		{`EXISTS x sql:schema:t`, "(integer) 2"},
+	}
+	for _, s := range steps {
+		if got := e.ExecuteLine(s.in); got != s.want {
+			t.Errorf("%s\n got: %s\nwant: %s", s.in, got, s.want)
+		}
+	}
+}

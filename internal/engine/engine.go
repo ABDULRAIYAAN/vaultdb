@@ -28,7 +28,7 @@ const HelpText = `Commands:
   GETDEL <key>        read a value and delete the key, in one step
   GETEX <key> [EX <seconds> | PX <ms> | EXAT <unix-seconds> | PXAT <unix-ms> | PERSIST]
                       read a value and change its expiry, in one step
-  DEL <key>           delete a key
+  DEL <key> [<key> ...]       delete keys, all or none; reply how many existed
   MSET <key> <value> [<key> <value> ...]   set many keys at once, all or none
   MSETNX <key> <value> [...]  the same, but only if none of the keys exist
   MGET <key> [<key> ...]      read many keys at once
@@ -43,7 +43,7 @@ const HelpText = `Commands:
   STRLEN <key>        length of a value in bytes (0 if missing)
   GETRANGE <key> <start> <end>  bytes start..end, both included;
                       negative counts from the end, so 0 -1 is all of it
-  EXISTS <key>        1 if the key exists, 0 if not
+  EXISTS <key> [<key> ...]    how many of the keys exist (a repeat counts again)
   EXPIRE <key> <seconds>     delete the key after this many seconds
   PEXPIRE <key> <ms>         the same, in milliseconds
   EXPIREAT <key> <unix-seconds>  |  PEXPIREAT <key> <unix-ms>   delete it at a set moment
@@ -285,17 +285,21 @@ func (e *Engine) Execute(cmd parser.Command) string {
 		return boolInt(ok)
 
 	case "DEL":
-		if len(cmd.Args) != 1 {
-			return usage("DEL <key>")
+		if len(cmd.Args) == 0 {
+			return usage("DEL <key> [<key> ...]")
 		}
-		existed, err := e.store.Delete(cmd.Args[0])
+		// One managed key anywhere refuses the whole command, before
+		// anything is deleted.
+		for _, k := range cmd.Args {
+			if managed(k) {
+				return managedError
+			}
+		}
+		n, err := e.store.DeleteMany(cmd.Args)
 		if err != nil {
 			return "(error) " + err.Error()
 		}
-		if existed {
-			return "(integer) 1"
-		}
-		return "(integer) 0"
+		return fmt.Sprintf("(integer) %d", n)
 
 	case "INCR", "DECR", "INCRBY", "DECRBY":
 		by := cmd.Name == "INCRBY" || cmd.Name == "DECRBY"
@@ -381,13 +385,10 @@ func (e *Engine) Execute(cmd parser.Command) string {
 		return strconv.Quote(e.store.GetRange(cmd.Args[0], start, end))
 
 	case "EXISTS":
-		if len(cmd.Args) != 1 {
-			return usage("EXISTS <key>")
+		if len(cmd.Args) == 0 {
+			return usage("EXISTS <key> [<key> ...]")
 		}
-		if e.store.Exists(cmd.Args[0]) {
-			return "(integer) 1"
-		}
-		return "(integer) 0"
+		return fmt.Sprintf("(integer) %d", e.store.CountExisting(cmd.Args))
 
 	case "EXPIRE", "PEXPIRE":
 		unit, name := time.Second, "seconds"

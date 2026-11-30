@@ -399,3 +399,23 @@ Tests: the basics, replacing a key that had its own expiry, the expiry moving wi
 README numbers: 211 tests and 6 fuzz tests, 92.1% coverage.
 
 Next: the playground is still on the old WebAssembly build, so it doesn't have this week's commands yet. After that, the batch record should make a first, simple `MULTI`/`EXEC` possible.
+
+## 2026-11-30: DEL and EXISTS with many keys
+
+`DEL` and `EXISTS` only took one key each, which was the odd one out now that `MSET`, `MGET` and `RENAME` work on groups. Today they take as many as you like, like in Redis. `DEL k1 k2 k3` deletes them all and replies with how many existed, and `EXISTS k1 k2 k3` replies with how many exist. The store side is `DeleteMany` and `CountExisting` in `internal/store/multi.go`.
+
+Why: deleting everything that belongs to one thing (a user's name, email and session, say) is a group change just like `MSET`. Done as three `DEL`s, another client can catch it half done, and a crash in the middle leaves some of the keys behind for good. So a multi-key `DEL` should be all or nothing too, and the batch record already gives me that for free.
+
+How it works:
+
+- Under the write lock, `DeleteMany` walks the keys, skips any it has already seen, and keeps the ones that are actually live. Missing and expired keys never reach the log.
+- Those DELs go to the log through a new helper, `writeGroupLocked`: nothing for no records, the record itself for one, and one `BATCH` for more. `MSET` now uses the same helper, so the "plain record instead of a batch of one" rule lives in one place. No new record type and no new replay code.
+- A key listed twice counts once for `DEL` (the second time there's nothing left) but twice for `EXISTS`. That looks inconsistent, but it's exactly what Redis does, and clients that already use Redis expect it.
+- A huge list of huge keys can go over the batch size limit. Then nothing is deleted and the usual size error comes back, rather than splitting it into records a crash could separate.
+- In the engine, a `sql:` or `vec:` key anywhere in a `DEL` refuses the whole command before anything is deleted. `EXISTS` is only a read, so managed keys are fine there, like with `GET`.
+
+Tests: the basics with repeats, missing, expired and empty keys; a restart test that checks the log grows by exactly one batch of the expected size, a single live key writes a plain `DEL`, and a `DEL` of nothing writes nothing, then checks values, deadlines and byte counts after a restart and a compaction; a crash test that cuts the log at every byte inside a three-key `DEL` and checks all three keys (and the expiry on one of them) always come back; a size-limit test; and a race test where 4 writers keep creating a group of 5 keys with `MSET` and removing it with one `DEL` while readers check with `EXISTS` that they always see all 5 or none, with auto-compaction running and a restart at the end. Engine tests cover the replies, usage errors and managed keys. I broke it four ways on purpose (separate `DEL` records instead of a batch, no de-duplication, counting expired keys in `EXISTS`, and only checking the first key for `sql:`/`vec:`), and each one fails a test.
+
+README numbers: 217 tests and 6 fuzz tests, 92.2% coverage.
+
+Next: the playground is still on the old WebAssembly build. After that, a first simple `MULTI`/`EXEC` on top of the batch record.
