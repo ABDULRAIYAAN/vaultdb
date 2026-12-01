@@ -419,3 +419,23 @@ Tests: the basics with repeats, missing, expired and empty keys; a restart test 
 README numbers: 217 tests and 6 fuzz tests, 92.2% coverage.
 
 Next: the playground is still on the old WebAssembly build. After that, a first simple `MULTI`/`EXEC` on top of the batch record.
+
+## 2026-12-01: COPY
+
+`RENAME` moves a key, but there was no way to duplicate one without a `GET` and a `SET` from the client. Today I added `COPY key newkey [REPLACE]`, like in Redis. It copies the value and its expiry to a new name and leaves the original where it is. It replies 1 if it copied and 0 if it didn't (the source is missing, or the new name is taken and there's no `REPLACE`). The store side is `Copy` in the new `internal/store/copy.go`.
+
+Why: a `GET` then `SET` from a client isn't one step. Another client can change the source in between, the expiry gets lost unless I copy it by hand (and then it restarts instead of ending at the same moment), and two clients can both decide the new name is free. Handy uses: keeping a backup before an update (`COPY config config:backup`), starting a draft from a template, or claiming a name with `COPY mine leader`, where only one of many clients wins.
+
+How it works:
+
+- Everything happens under the write lock: check the source is live, check the new name is free (unless `REPLACE`), then write.
+- Unlike `RENAME`, only one key changes, so it doesn't need a batch. It's one record: a `SET` of the new name, or a `SETEX` carrying the source's absolute deadline, so the copy expires at exactly the same moment as the original. A crash while writing it just drops that one torn record, so the new name keeps whatever it had before.
+- With `REPLACE`, a plain `SET` already clears the old deadline on replay, so there's no extra `DEL` record either.
+- An expired source counts as missing (reply 0), and an expired new name counts as free. Copying a key onto itself is an error, the same as Redis, since there's nothing to copy.
+- In the engine only the new name is checked against `sql:` and `vec:`. Copying out of a managed key is just a read, like `GET`, but copying into one would go behind SQL's or the vector index's back, so it's refused. Redis's `DB` option is refused too, since VaultDB has one keyspace.
+
+Tests: the basics, the copy being its own key afterwards, the expiry carrying over to the same moment and then running out on both keys, missing and expired sources, `REPLACE` dropping the old expiry, an expired destination counting as free, same-key and empty-key errors; a restart test that checks each copy grows the log by exactly one `SET` or `SETEX`, copies that change nothing write nothing, and values, deadlines and byte counts survive a restart and a compaction; a crash test that cuts the log at every byte inside a `COPY ... REPLACE` and checks the destination always comes back with its old value and no expiry; and a race test with 16 callers copying onto one name, where exactly one wins and every source is still there. Engine tests cover the replies, usage errors and managed keys. I broke it five ways on purpose (dropping the deadline, skipping the "new name taken" check, treating an expired source as live, removing the same-key check, and checking the source instead of the destination for `sql:`/`vec:`), and each one fails a test.
+
+README numbers: 223 tests and 6 fuzz tests, 92.2% coverage.
+
+Next: the playground is still on the old WebAssembly build. After that, a first simple `MULTI`/`EXEC` on top of the batch record.

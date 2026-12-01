@@ -723,6 +723,55 @@ func TestRenameCommands(t *testing.T) {
 	}
 }
 
+func TestCopyCommand(t *testing.T) {
+	e := New(store.New())
+	const managedErr = "(error) keys starting with sql: or vec: are managed by SQL and vector commands; use those instead"
+	const usageErr = "(error) usage: COPY <key> <newkey> [REPLACE]"
+	steps := []struct{ in, want string }{
+		{`SET template hello`, "OK"},
+		{`COPY template draft`, "(integer) 1"},
+		{`MGET template draft`, "1) \"hello\"\n2) \"hello\""},
+		{`APPEND draft !`, "(integer) 6"},
+		{`GET template`, `"hello"`},
+
+		// Without REPLACE an existing key is left alone; with it, replaced.
+		{`COPY template draft`, "(integer) 0"},
+		{`GET draft`, `"hello!"`},
+		{`copy template draft replace`, "(integer) 1"},
+		{`GET draft`, `"hello"`},
+
+		// The expiry is copied; a replaced key's own expiry is dropped.
+		{`SET session abc EX 60`, "OK"},
+		{`COPY session backup`, "(integer) 1"},
+		{`TTL backup`, "(integer) 60"},
+		{`TTL session`, "(integer) 60"},
+		{`SET keep x EX 999`, "OK"},
+		{`COPY template keep REPLACE`, "(integer) 1"},
+		{`TTL keep`, "(integer) -1"},
+
+		{`COPY missing x`, "(integer) 0"},
+		{`EXISTS x`, "(integer) 0"},
+		{`COPY template template`, "(error) source and destination are the same key"},
+		{`COPY template ""`, "(error) key must not be empty"},
+		{`COPY`, usageErr},
+		{`COPY template`, usageErr},
+		{`COPY template x NOW`, usageErr},
+		{`COPY template x REPLACE extra`, usageErr},
+
+		// Copying into a managed key is refused; out of one is only a read.
+		{`CREATE TABLE t (id INT PRIMARY KEY)`, "OK, table t created"},
+		{`COPY template sql:schema:t REPLACE`, managedErr},
+		{`COPY template vec:docs`, managedErr},
+		{`COPY sql:schema:t schema-copy`, "(integer) 1"},
+		{`EXISTS schema-copy`, "(integer) 1"},
+	}
+	for _, s := range steps {
+		if got := e.ExecuteLine(s.in); got != s.want {
+			t.Errorf("%s\n got: %s\nwant: %s", s.in, got, s.want)
+		}
+	}
+}
+
 func TestMultiKeyDelAndExists(t *testing.T) {
 	e := New(store.New())
 	const managedErr = "(error) keys starting with sql: or vec: are managed by SQL and vector commands; use those instead"

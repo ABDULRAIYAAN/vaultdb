@@ -34,6 +34,8 @@ const HelpText = `Commands:
   MGET <key> [<key> ...]      read many keys at once
   RENAME <key> <newkey>       move a value (and its expiry) to a new name
   RENAMENX <key> <newkey>     the same, but only if <newkey> doesn't exist
+  COPY <key> <newkey> [REPLACE]  copy a value (and its expiry) to a new name;
+                      without REPLACE, only if <newkey> doesn't exist
   INCR <key>  |  DECR <key>  add / take away 1 (a missing key starts at 0)
   INCRBY <key> <n>  |  DECRBY <key> <n>   add / take away n
   INCRBYFLOAT <key> <n>  add a decimal number, e.g. 2.5 or -0.75
@@ -281,6 +283,22 @@ func (e *Engine) Execute(cmd parser.Command) string {
 		}
 		if cmd.Name == "RENAME" {
 			return "OK"
+		}
+		return boolInt(ok)
+
+	case "COPY":
+		if len(cmd.Args) < 2 || len(cmd.Args) > 3 ||
+			(len(cmd.Args) == 3 && !strings.EqualFold(cmd.Args[2], "REPLACE")) {
+			return usage("COPY <key> <newkey> [REPLACE]")
+		}
+		// Only the destination is written. Copying out of a managed key is
+		// just a read, like GET, but copying into one is refused.
+		if managed(cmd.Args[1]) {
+			return managedError
+		}
+		ok, err := e.store.Copy(cmd.Args[0], cmd.Args[1], len(cmd.Args) == 3)
+		if err != nil {
+			return "(error) " + err.Error()
 		}
 		return boolInt(ok)
 

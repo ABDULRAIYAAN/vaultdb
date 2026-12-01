@@ -13,7 +13,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 | | |
 |---|---|
 | Code | about 10,400 lines of Go, plus 7,300 lines of tests |
-| Tests | 217 tests and 6 fuzz tests, all passing under Go's race detector |
+| Tests | 223 tests and 6 fuzz tests, all passing under Go's race detector |
 | Test coverage | 92.2% of the database packages (`internal/`) |
 | Dependencies | none: only the Go standard library |
 | Key-value reads | 597 ns per lookup at 100,000 keys, 7.7x faster than SQLite, which in turn wins every SQL query test ([details](#vaultdb-vs-sqlite)) |
@@ -23,7 +23,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 
 ## Status
 
-**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `DEL` of many keys at once that deletes all of them or none, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
+**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `DEL` of many keys at once that deletes all of them or none, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
 
 ## Quick start
 
@@ -559,6 +559,7 @@ The decoder checks everything it reads (value count, each tag against the column
 | `MGET <key> [<key> ...]` | Read many keys at once, in the order given, with `(nil)` for missing ones. All are read at the same moment, so an `MSET` never shows up half done |
 | `RENAME <key> <newkey>` | Move a value, and its expiry, to a new name. Whatever `<newkey>` held is replaced, expiry and all. An error if `<key>` doesn't exist; renaming a key to itself does nothing. One log record, so a crash can't leave the value under both names or neither |
 | `RENAMENX <key> <newkey>` | The same, but only if `<newkey>` doesn't exist. 1 if it renamed, 0 (and nothing written) if `<newkey>` was taken |
+| `COPY <key> <newkey> [REPLACE]` | Copy a value, and its expiry (to the same moment), to a new name; the original stays. 1 if it copied, 0 if `<key>` doesn't exist or `<newkey>` is taken. With `REPLACE`, whatever `<newkey>` held is overwritten, expiry and all. Copying a key onto itself is an error |
 | `INCR <key>` / `DECR <key>` | Add / take away 1 and reply with the new number. A missing key starts at 0, and the key's expiry is kept |
 | `INCRBY <key> <n>` / `DECRBY <key> <n>` | Add / take away `n`. The value must be a whole number that fits in 64 bits, written plainly (`42`, `-7`; not `+42`, `042` or `4.2`), and a result that wouldn't fit is refused |
 | `INCRBYFLOAT <key> <n>` | Add a decimal number (`2.5`, `-0.75`, `1e3`) and reply with the new value. Works on whole numbers too, and a whole result is stored with no point, so `INCR` keeps working on it. Uses 64-bit floats, so `0.1 + 0.2` is `0.30000000000000004`. A result that would be infinite is refused, and the key's expiry is kept |
@@ -773,6 +774,21 @@ vaultdb> RENAME job:queued x
 (error) no such key
 ```
 
+`COPY` is the same idea without removing the original. Only one key changes, so it is a single record: a `SET` of the new name, or a `SETEX` with the original's absolute deadline, so the copy expires at the same moment instead of starting its own countdown. Without `REPLACE` it only writes if the new name is free (an expired key counts as free), so it can also claim a name: many clients doing `COPY mine leader` means only one of them wins. A plain `SET` already clears any expiry the old value had, so `REPLACE` needs no separate `DEL`.
+
+```
+vaultdb> SET config:v2 "new settings" EX 3600
+OK
+vaultdb> COPY config:v2 config:live
+(integer) 1
+vaultdb> TTL config:live
+(integer) 3600
+vaultdb> COPY config:v2 config:live
+(integer) 0
+vaultdb> COPY config:v2 config:live REPLACE
+(integer) 1
+```
+
 `DEL` and `EXISTS` take more than one key too. A `DEL` of several keys goes to the log as one `BATCH` of `DEL`s, holding only the keys that actually existed, so clearing out everything that belongs to one user (`DEL user:1:name user:1:email user:1:session`) can't be cut in half by a crash or seen half done by another client. If only one of the keys exists it is a plain `DEL` record, and if none do nothing is written. `EXISTS` checks all its keys under one read lock and counts a repeated key every time, the way Redis does, while `DEL` counts it once, since the second time there is nothing left to delete.
 
 ```
@@ -850,6 +866,7 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 14. Multi-key commands: `MSET`, `MSETNX`, `MGET`, with all-or-nothing `BATCH` log records
 - [x] 14b. `RENAME` and `RENAMENX`: move a key and its expiry in one `BATCH` record
 - [x] 14c. `DEL` and `EXISTS` with many keys: an all-or-nothing multi-key delete in one `BATCH` record
+- [x] 14d. `COPY`: duplicate a key and its expiry in one record, with `REPLACE` to overwrite
 
 ## Author
 
