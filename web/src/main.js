@@ -166,6 +166,30 @@ const examples = [
       'VSEARCH notes "[1, 0.05, 0]" 2',
     ],
   },
+  {
+    title: "Expiry and counters",
+    hint: "SET ... EX, TTL, INCR, MSET in one step",
+    cmds: [
+      "SET session:raiyaan token123 EX 60",
+      "TTL session:raiyaan",
+      "INCR visits",
+      "INCRBY visits 10",
+      "MSET city Singapore lang Go",
+      "MGET city lang visits",
+    ],
+  },
+  {
+    title: "Index and EXPLAIN",
+    hint: "a full scan becomes an index range walk",
+    cmds: [
+      "CREATE TABLE books (id INT PRIMARY KEY, title TEXT, year INT)",
+      "INSERT INTO books VALUES (1, 'Dune', 1965), (2, 'Neuromancer', 1984), (3, 'Snow Crash', 1992), (4, 'Hyperion', 1989)",
+      "EXPLAIN SELECT title FROM books WHERE year BETWEEN 1980 AND 1990",
+      "CREATE INDEX by_year ON books (year)",
+      "EXPLAIN SELECT title FROM books WHERE year BETWEEN 1980 AND 1990",
+      "SELECT title, year FROM books WHERE year BETWEEN 1980 AND 1990 ORDER BY year",
+    ],
+  },
 ];
 for (const ex of examples) {
   const b = document.createElement("button");

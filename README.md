@@ -209,9 +209,11 @@ npm run wasm     # compile the engine to web/src/vaultdb.wasm (needs Go)
 npm run build    # bundle everything into web/dist
 ```
 
+The built site in `web/dist` is committed, so it only changes when someone runs those two commands. Rebuild it after adding engine commands, or the live playground (and its docs assistant, which searches the README and code baked into the binary) won't know about them.
+
 To try it locally, run `go run ./cmd/vaultdb-web` (or double-click `web.bat` on Windows) and open http://localhost:8080. That server can also run the older server-side playground and a docs assistant backed by a real AI model; [`deploy/DEPLOY.md`](deploy/DEPLOY.md) shows how to put it on your own Linux server.
 
-- **WebAssembly build:** about 5 MB, 1.4 MB compressed, cached forever under a content-hashed name. The network code for the AI providers is left out of the browser build with a `!js` build tag, and the docs assistant searches the README and source code embedded in the binary with the local embedder, so no API key ever reaches the page.
+- **WebAssembly build:** about 6 MB, 1.6 MB compressed, cached forever under a content-hashed name. The network code for the AI providers is left out of the browser build with a `!js` build tag, and the docs assistant searches the README and source code embedded in the binary with the local embedder, so no API key ever reaches the page.
 - **Locked down:** a strict Content-Security-Policy (no inline scripts or styles, no third-party requests; `'wasm-unsafe-eval'` is the only addition, which lets the page compile WebAssembly), HSTS, `nosniff`, `frame-ancestors 'none'`, no cookies and no analytics. A size cap empties the database before it can eat the tab's memory.
 - **Front end:** plain JavaScript with [Motion](https://motion.dev) for animation and CSS 3D transforms (a tilted B-tree card, and HNSW layers stacked in 3D space that a search drops through), bundled by esbuild into about 220 KB including self-hosted fonts. Buttons use a frosted "liquid glass" style. The B-tree drawing uses the same insert-and-split rules as the Go code. Animations respect `prefers-reduced-motion`, and glass falls back to solid with `prefers-reduced-transparency`.
 
@@ -850,6 +852,7 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 8a. Benchmarks, playground website
 - [x] 8b. Engine compiled to WebAssembly, site hosted on Vercel
 - [x] 8c. v1.0 release: SQLite comparison, client tests, race-checked CI, three-valued `AND`/`OR`
+- [x] 8d. Playground rebuilt with everything since v1.0 (expiring keys, counters, string and multi-key commands, indexes, `EXPLAIN`), plus two new examples
 - [ ] 9. Custom domain for the playground
 - [x] 10a. Binary row format: SQL scans 3 to 5x faster, old JSON rows still readable
 - [x] 10b. A simple query planner: primary key conditions joined by `AND` become key lookups and range walks, `EXPLAIN` shows the plan

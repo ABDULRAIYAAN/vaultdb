@@ -439,3 +439,20 @@ Tests: the basics, the copy being its own key afterwards, the expiry carrying ov
 README numbers: 223 tests and 6 fuzz tests, 92.2% coverage.
 
 Next: the playground is still on the old WebAssembly build. After that, a first simple `MULTI`/`EXEC` on top of the batch record.
+
+## 2026-12-03: Playground catches up with the engine
+
+The live playground was still running the WebAssembly build from the v1.0 release. Everything I've added since (secondary indexes, `EXPLAIN`, expiring keys, counters, the string commands, `MSET`/`MGET`, `RENAME`, multi-key `DEL`, `COPY`) worked in the shell and over the network, but typing any of it into the website gave "unknown command". Today I rebuilt the engine for the browser and the site, and added two examples to the sidebar so visitors actually find the new things.
+
+Why: the playground is the first thing most people see, and it was showing a database more than two weeks behind the code. The docs assistant on the page had the same problem, because it searches a copy of the README and the source that's baked into the `.wasm` file at build time, so it couldn't answer questions about anything new either.
+
+What changed:
+
+- `web/dist` now has a fresh `vaultdb-<hash>.wasm` built from today's code (`npm run wasm`, then `npm run build`). The old one is gone. Because the file name is a hash of its contents, browsers that cached the old engine forever will fetch the new one the first time they load the new page, with no cache rules to touch.
+- Two new examples in `web/src/main.js`. "Expiry and counters" runs `SET ... EX 60`, `TTL`, `INCR`, `INCRBY`, `MSET` and `MGET`. "Index and EXPLAIN" makes a `books` table, runs `EXPLAIN` on a `BETWEEN` query (a full scan), adds `CREATE INDEX by_year`, and runs the same `EXPLAIN` again, so you watch the plan turn into an index range walk before seeing the rows.
+- The engine is now about 6 MB (1.6 MB gzipped), up from 5 MB, mostly the new commands and the larger README and code the docs assistant carries.
+- README: a note that `web/dist` only changes when someone rebuilds it, so this doesn't drift again, the new size, and a roadmap line.
+
+How I checked it: served `web/dist` locally, loaded it in headless Chromium, clicked the new examples and the old SQL one and read the terminal output, ran `COPY`, multi-key `DEL`/`EXISTS`, `GETRANGE` and `PTTL` straight through `vaultdb.exec`, and asked the docs assistant about `COPY`, which now answers from the new code. No console errors. `go vet` and the full test suite pass; no Go code changed, so the README test numbers stay the same.
+
+Next: a first simple `MULTI`/`EXEC` on top of the batch record.
