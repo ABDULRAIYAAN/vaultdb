@@ -66,7 +66,7 @@ type Server struct {
 type sandbox struct {
 	mu       sync.Mutex // one command at a time per visitor
 	st       *store.Store
-	eng      *engine.Engine
+	eng      *engine.Session
 	lastUsed time.Time
 }
 
@@ -188,7 +188,7 @@ func (s *Server) sandboxFor(w http.ResponseWriter, r *http.Request) (*sandbox, e
 	}
 	id := newID()
 	st := store.New()
-	sb := &sandbox{st: st, eng: engine.New(st), lastUsed: time.Now()}
+	sb := &sandbox{st: st, eng: engine.New(st).NewSession(), lastUsed: time.Now()}
 	s.sessions[id] = sb
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: id, Path: "/api/", HttpOnly: true,
@@ -275,7 +275,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	st := sb.st.Stats()
 	if st.LiveBytes > s.opts.MaxDataBytes {
 		sb.st.Clear()
-		sb.eng = engine.New(sb.st)
+		sb.eng = engine.New(sb.st).NewSession()
 		reply = fmt.Sprintf("(error) your sandbox went over its %d KB limit, so it was reset", s.opts.MaxDataBytes>>10)
 		st = sb.st.Stats()
 	}
@@ -298,7 +298,7 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 	sb.st.Clear()
-	sb.eng = engine.New(sb.st)
+	sb.eng = engine.New(sb.st).NewSession()
 	writeJSON(w, http.StatusOK, execReply{Reply: "OK, your sandbox is empty"})
 }
 

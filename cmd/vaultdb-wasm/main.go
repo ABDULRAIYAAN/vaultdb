@@ -35,7 +35,7 @@ const (
 
 var (
 	st   = store.New()
-	eng  = engine.New(st)
+	eng  = engine.New(st).NewSession()
 	docs *rag.RAG
 )
 
@@ -65,7 +65,7 @@ func exec(_ js.Value, args []js.Value) any {
 	s := st.Stats()
 	if s.LiveBytes > maxDataBytes {
 		st.Clear()
-		eng = engine.New(st)
+		eng = engine.New(st).NewSession()
 		reply = fmt.Sprintf("(error) the database went over its %d MB limit, so it was emptied", maxDataBytes>>20)
 		s = st.Stats()
 	}
@@ -77,7 +77,7 @@ func exec(_ js.Value, args []js.Value) any {
 
 func reset(js.Value, []js.Value) any {
 	st.Clear()
-	eng = engine.New(st)
+	eng = engine.New(st).NewSession()
 	return result("OK, your database is empty again")
 }
 

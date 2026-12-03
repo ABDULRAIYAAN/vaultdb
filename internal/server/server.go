@@ -142,6 +142,10 @@ func (s *Server) handle(conn net.Conn) {
 	}()
 	s.logf("client connected: %s", conn.RemoteAddr())
 
+	// Each client has its own session, so a MULTI from one client queues
+	// only that client's commands, and a client that disconnects mid-MULTI
+	// leaves nothing behind.
+	sess := s.eng.NewSession()
 	r := bufio.NewReaderSize(conn, 64*1024)
 	for {
 		// Checked every loop: a client that was mid-command when Shutdown
@@ -173,7 +177,7 @@ func (s *Server) handle(conn net.Conn) {
 			writeReply(conn, "Bye.")
 			return
 		default:
-			reply = s.eng.ExecuteLine(line)
+			reply = sess.ExecuteLine(line)
 		}
 
 		conn.SetWriteDeadline(time.Now().Add(30 * time.Second))

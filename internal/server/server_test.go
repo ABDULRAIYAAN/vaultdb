@@ -228,3 +228,38 @@ func TestClientRejectsMultiLine(t *testing.T) {
 		t.Fatal("multi-line command should be rejected by the client")
 	}
 }
+
+// Each connection has its own MULTI queue, and a client that disconnects in
+// the middle of one leaves nothing behind.
+func TestMultiPerConnection(t *testing.T) {
+	_, addr := start(t, Options{})
+	a, b := dial(t, addr), dial(t, addr)
+	steps := []struct {
+		c       *client.Client
+		in, out string
+	}{
+		{a, "MULTI", "OK"},
+		{a, "SET k from-a", "QUEUED"},
+		{b, "SET k from-b", "OK"}, // b isn't in a's transaction
+		{a, "PING", "PONG"},
+		{a, "GET k", "QUEUED"},
+		{a, "EXEC", "1) OK\n2) \"from-a\""},
+		{b, "GET k", `"from-a"`},
+		{b, "MULTI", "OK"},
+		{b, "DEL k", "QUEUED"},
+	}
+	for _, s := range steps {
+		if got := do(t, s.c, s.in); got != s.out {
+			t.Fatalf("%s\n got: %s\nwant: %s", s.in, got, s.out)
+		}
+	}
+	b.Close() // gone mid-MULTI: the DEL never runs
+
+	c := dial(t, addr)
+	if got := do(t, c, "EXEC"); got != "(error) EXEC without MULTI" {
+		t.Fatalf("EXEC on a new connection: %s", got)
+	}
+	if got := do(t, c, "GET k"); got != `"from-a"` {
+		t.Fatalf("GET k after the client left mid-MULTI: %s", got)
+	}
+}

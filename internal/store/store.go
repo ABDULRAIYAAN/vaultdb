@@ -61,8 +61,26 @@ func DefaultOptions() Options {
 }
 
 // Store is a thread-safe key-value store, optionally backed by a log file.
+//
+// The data lives in a separate state struct so that a transaction (see
+// tx.go) can hand out a second Store over the same data whose lock does
+// nothing: the transaction already holds the real one for its whole run.
 type Store struct {
-	mu   sync.RWMutex
+	mu locker
+	*state
+}
+
+// locker is what a Store locks: a *sync.RWMutex normally, or txLock inside a
+// transaction.
+type locker interface {
+	Lock()
+	Unlock()
+	RLock()
+	RUnlock()
+}
+
+// state is everything the lock guards.
+type state struct {
 	data *btree.BTree // sorted key -> value
 	log  *aol.Log     // nil for a purely in-memory store
 	opts Options
@@ -79,16 +97,20 @@ type Store struct {
 	// every read checks expires first, so it is never seen.
 	expires map[string]int64
 	now     func() time.Time // the clock; tests swap in a fake one
+
+	// tx is the running transaction, or nil. While it is set, writes are
+	// applied to memory and kept back from the log until the end.
+	tx *txState
 }
 
 // New creates an empty in-memory Store. Nothing is saved to disk.
 func New() *Store {
-	return &Store{
+	return &Store{mu: &sync.RWMutex{}, state: &state{
 		data:      btree.New(btree.DefaultDegree),
 		liveBytes: int64(aol.FileHeaderSize),
 		expires:   map[string]int64{},
 		now:       time.Now,
-	}
+	}}
 }
 
 // OpenInfo describes what Open loaded from disk.
@@ -227,6 +249,9 @@ func (s *Store) clearDeadline(key string) {
 // write logs r (if persistent), applies it, and compacts if the log has
 // become mostly garbage. Caller holds s.mu.
 func (s *Store) write(r aol.Record) error {
+	if s.tx != nil {
+		return s.stageLocked(r)
+	}
 	if s.log != nil {
 		if err := s.log.Append(r); err != nil {
 			return err
@@ -266,6 +291,9 @@ func (s *Store) Compact() (CompactResult, error) {
 	defer s.mu.Unlock()
 	if s.log == nil {
 		return CompactResult{}, errors.New("nothing to compact: the database is in-memory")
+	}
+	if s.tx != nil {
+		return CompactResult{}, ErrInTx
 	}
 	before := s.log.Size()
 	err := s.compactLocked()

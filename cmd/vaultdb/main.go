@@ -73,7 +73,7 @@ func main() {
 		os.Exit(0)
 	}()
 
-	eng := engine.New(db)
+	sess := engine.New(db).NewSession()
 	fmt.Printf("VaultDB %s. Type HELP for commands, EXIT to quit.\n", version)
 	fmt.Println(banner)
 
@@ -81,7 +81,11 @@ func main() {
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024) // allow values up to 1 MB
 
 	for {
-		fmt.Print("vaultdb> ")
+		if sess.InTransaction() {
+			fmt.Print("vaultdb(TX)> ")
+		} else {
+			fmt.Print("vaultdb> ")
+		}
 		if !scanner.Scan() {
 			fmt.Println()
 			break // Ctrl+D / Ctrl+Z or end of piped input
@@ -95,7 +99,7 @@ func main() {
 			fmt.Println("Bye.")
 			break
 		}
-		fmt.Println(eng.ExecuteLine(line))
+		fmt.Println(sess.ExecuteLine(line))
 	}
 
 	if err := db.Close(); err != nil {

@@ -1,0 +1,197 @@
+package engine
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/ABDULRAIYAAN/vaultdb/internal/parser"
+	"github.com/ABDULRAIYAAN/vaultdb/internal/store"
+)
+
+// Sessions and transactions
+//
+// A Session is one client's conversation with the engine: the shell has
+// one, and the server gives each connection its own. It exists for
+// MULTI/EXEC, the one feature that needs to remember something between
+// lines:
+//
+//	MULTI       start queuing: from now on, commands reply QUEUED
+//	...         instead of running
+//	EXEC        run everything queued as one transaction and reply with
+//	            each command's reply, in order
+//	DISCARD     throw the queue away instead
+//
+// EXEC runs the queue through store.Atomically, so no other client can see
+// or change anything until the whole group is done, and the group goes to
+// the log as one record, so a crash keeps all of it or none of it. A
+// command that fails while running (RENAME of a missing key, INCR on text)
+// just gets an error in its slot, and the rest still run, like in Redis.
+// A command that is wrong before it runs (an unknown name, bad quotes, a
+// command that can't be in a transaction) is refused when it's queued, and
+// then EXEC discards the whole transaction instead of running part of what
+// was meant.
+
+// MaxQueued is the most commands one MULTI can queue. Each is kept in
+// memory until EXEC, so without a limit one client could grow the queue
+// until the server runs out.
+const MaxQueued = 10000
+
+// txCommands is every command that can be queued: the key-value commands.
+// SQL and vector commands keep extra state of their own outside the store,
+// which a transaction couldn't undo, so they aren't on it, and neither are
+// CLEAR and COMPACT.
+var txCommands = map[string]bool{
+	"SET": true, "GET": true, "GETDEL": true, "GETEX": true,
+	"MSET": true, "MSETNX": true, "MGET": true,
+	"RENAME": true, "RENAMENX": true, "COPY": true, "DEL": true,
+	"INCR": true, "DECR": true, "INCRBY": true, "DECRBY": true, "INCRBYFLOAT": true,
+	"APPEND": true, "SETRANGE": true, "STRLEN": true, "GETRANGE": true,
+	"EXISTS": true, "EXPIRE": true, "PEXPIRE": true, "EXPIREAT": true, "PEXPIREAT": true,
+	"EXPIRETIME": true, "PEXPIRETIME": true, "TTL": true, "PTTL": true, "PERSIST": true,
+	"KEYS": true, "SCAN": true, "PREFIX": true, "COUNT": true, "INFO": true, "HELP": true,
+}
+
+// Session runs one client's commands. It is not safe to use from more than
+// one goroutine at a time; each client should have its own.
+type Session struct {
+	eng    *Engine
+	multi  bool             // between MULTI and EXEC/DISCARD
+	queue  []parser.Command // what EXEC will run
+	failed bool             // a command was refused while queuing
+}
+
+// NewSession starts a session on e.
+func (e *Engine) NewSession() *Session {
+	return &Session{eng: e}
+}
+
+// InTransaction reports whether MULTI has been called and not yet ended by
+// EXEC or DISCARD. The shell uses it to change its prompt.
+func (s *Session) InTransaction() bool { return s.multi }
+
+// ExecuteLine runs one line, or queues it inside MULTI.
+func (s *Session) ExecuteLine(line string) string {
+	fields := strings.Fields(line)
+	first := ""
+	if len(fields) > 0 {
+		first = strings.ToUpper(fields[0])
+	}
+	switch first {
+	case "MULTI", "EXEC", "DISCARD":
+		if len(fields) != 1 {
+			return usage(first)
+		}
+		return s.control(first)
+	}
+	if !s.multi {
+		return s.eng.ExecuteLine(line)
+	}
+	return s.enqueue(line, first)
+}
+
+// control handles MULTI, EXEC and DISCARD.
+func (s *Session) control(name string) string {
+	switch {
+	case name == "MULTI" && s.multi:
+		return "(error) MULTI calls can't be nested"
+	case name == "MULTI":
+		s.multi = true
+		return "OK"
+	case !s.multi:
+		return "(error) " + name + " without MULTI"
+	case name == "DISCARD":
+		s.reset()
+		return "OK"
+	}
+	queue, failed := s.queue, s.failed
+	s.reset()
+	if failed {
+		return "(error) EXECABORT the transaction was discarded because a command in it was refused"
+	}
+	return s.eng.execAll(queue)
+}
+
+// enqueue checks one line typed inside MULTI and queues it.
+func (s *Session) enqueue(line, first string) string {
+	if sqlStarts[first] {
+		return s.refuse("SQL can't be used inside MULTI")
+	}
+	cmd, err := parser.Parse(line)
+	if err != nil {
+		return s.refuse(err.Error())
+	}
+	if cmd.Name == "" {
+		return "" // a blank line, the same as outside MULTI
+	}
+	if !txCommands[cmd.Name] {
+		if notInTx[cmd.Name] {
+			return s.refuse(cmd.Name + " can't be used inside MULTI")
+		}
+		return s.refuse(fmt.Sprintf("unknown command %q, type HELP for the list", cmd.Name))
+	}
+	if len(s.queue) >= MaxQueued {
+		return s.refuse(fmt.Sprintf("a transaction can hold at most %d commands", MaxQueued))
+	}
+	s.queue = append(s.queue, cmd)
+	return "QUEUED"
+}
+
+// notInTx is the commands that exist but can't be queued, so they get a
+// clearer error than "unknown command".
+var notInTx = map[string]bool{
+	"CLEAR": true, "COMPACT": true,
+	"VCREATE": true, "VDROP": true, "VADD": true, "VGET": true, "VDEL": true,
+	"VSEARCH": true, "VCOLLECTIONS": true,
+}
+
+// refuse answers a line that can't be queued and marks the transaction so
+// EXEC will discard it.
+func (s *Session) refuse(msg string) string {
+	s.failed = true
+	return "(error) " + msg + " (the transaction will be discarded)"
+}
+
+func (s *Session) reset() {
+	s.multi, s.queue, s.failed = false, nil, false
+}
+
+// execAll runs cmds as one transaction and lists their replies.
+func (e *Engine) execAll(cmds []parser.Command) string {
+	if len(cmds) == 0 {
+		return "(empty)"
+	}
+	replies := make([]string, len(cmds))
+	err := e.store.Atomically(func(tx *store.Store) {
+		// Only key-value commands get here, and those use nothing but the
+		// store, so an engine over tx runs them unchanged.
+		te := &Engine{store: tx}
+		for i, c := range cmds {
+			replies[i] = te.Execute(c)
+		}
+	})
+	if err != nil {
+		return "(error) the transaction failed and nothing was changed: " + err.Error()
+	}
+	return numberedList(replies)
+}
+
+// numberedList shows replies as 1) 2) 3) ..., indenting the later lines of
+// a reply that has several (like MGET's) so they line up under its first.
+func numberedList(replies []string) string {
+	var b strings.Builder
+	for i, r := range replies {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		prefix := fmt.Sprintf("%d) ", i+1)
+		indent := strings.Repeat(" ", len(prefix))
+		for j, line := range strings.Split(r, "\n") {
+			if j == 0 {
+				b.WriteString(prefix + line)
+			} else {
+				b.WriteString("\n" + indent + line)
+			}
+		}
+	}
+	return b.String()
+}

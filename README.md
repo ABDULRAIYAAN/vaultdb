@@ -12,9 +12,9 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 
 | | |
 |---|---|
-| Code | about 10,400 lines of Go, plus 7,300 lines of tests |
-| Tests | 223 tests and 6 fuzz tests, all passing under Go's race detector |
-| Test coverage | 92.2% of the database packages (`internal/`) |
+| Code | about 10,800 lines of Go, plus 7,900 lines of tests |
+| Tests | 243 tests and 6 fuzz tests, all passing under Go's race detector |
+| Test coverage | 92.4% of the database packages (`internal/`) |
 | Dependencies | none: only the Go standard library |
 | Key-value reads | 597 ns per lookup at 100,000 keys, 7.7x faster than SQLite, which in turn wins every SQL query test ([details](#vaultdb-vs-sqlite)) |
 | Durable writes | 161 µs per write with fsync, 1.4x faster than SQLite |
@@ -23,7 +23,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 
 ## Status
 
-**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `DEL` of many keys at once that deletes all of them or none, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
+**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands with no other client in between and save them as one crash-safe log record, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
 
 ## Quick start
 
@@ -577,6 +577,9 @@ The decoder checks everything it reads (value count, each tag against the column
 | `EXPIRETIME <key>` / `PEXPIRETIME <key>` | When the key expires, as Unix seconds (rounded down) / milliseconds. -1 if it never expires, -2 if it doesn't exist |
 | `TTL <key>` / `PTTL <key>` | Seconds (rounded up) / milliseconds left. -1 if the key never expires, -2 if it doesn't exist |
 | `PERSIST <key>` | Remove the expiry so the key stays. 1 if there was one to remove |
+| `MULTI` | Start a transaction: until `EXEC` or `DISCARD`, commands reply `QUEUED` instead of running. SQL, vector commands, `CLEAR` and `COMPACT` can't be queued |
+| `EXEC` | Run every queued command as one step and reply with each one's reply, in order. No other client runs anything in between, and the changes go to the log as one record, so a crash keeps all of them or none. A command that fails while running just gets its error and the rest still run; a command refused while queuing makes `EXEC` discard the whole transaction |
+| `DISCARD` | Throw the queued commands away and leave the transaction |
 | `KEYS` | List every key, sorted |
 | `SCAN <from> <to> [limit]` | Keys from `<from>` up to (not including) `<to>`, sorted. `""` means no start or no end |
 | `PREFIX <prefix> [limit]` | Keys starting with `<prefix>`, sorted |
@@ -604,8 +607,8 @@ The decoder checks everything it reads (value count, each tag against the column
 vaultdb/
   cmd/vaultdb/        entry point: the interactive shell and command-line flags
   internal/parser/    turns a line of text into a command
-  internal/engine/    runs commands, returns replies (reused by the TCP server later)
-  internal/store/     the data: B-tree in memory, write-ahead rule, compaction
+  internal/engine/    runs commands, returns replies; a session per client holds its MULTI queue
+  internal/store/     the data: B-tree in memory, write-ahead rule, compaction, transactions
   internal/btree/     sorted in-memory index: insert with splits, delete with borrow/merge, range walks
   internal/sql/       SQL lexer, recursive descent parser, AST, executor, binary row format, result tables
   internal/vector/    vectors, cosine/L2 distance, flat index, HNSW index, collections
@@ -650,7 +653,7 @@ Length prefixes (instead of, say, one line of text per record) mean keys and val
 
 **Why two checksums?** With a single checksum over the whole record, a flipped bit in a length field would make the reader trust a wrong length before it could check anything. It could then read past the real end of the record, decide the file was cut off, and throw away every valid record after it. Verifying the small fixed-size header first means a length is only used once it is known to be correct.
 
-**Batches** are how `MSET`, `RENAME` and a `DEL` of several keys stay all or nothing on disk. Written as separate `SET`s, a crash between the first and the last would keep some keys and lose the rest: half a transfer between two balances, say. Instead every `SET` goes inside one `BATCH` record, covered by the same two checksums as any other record. On replay the batch is either all there, or cut off and dropped as a torn write. A batch can't hold another batch, and compaction never writes one (it writes one record per key anyway), so after `COMPACT` the log has none. A build from before batches would report a log that contains one as corrupt, so don't open such a log with an older VaultDB (compact it first if you have to).
+**Batches** are how `MSET`, `RENAME`, a `DEL` of several keys and a whole `MULTI`/`EXEC` transaction stay all or nothing on disk. Written as separate `SET`s, a crash between the first and the last would keep some keys and lose the rest: half a transfer between two balances, say. Instead every `SET` goes inside one `BATCH` record, covered by the same two checksums as any other record. On replay the batch is either all there, or cut off and dropped as a torn write. A batch can't hold another batch, and compaction never writes one (it writes one record per key anyway), so after `COMPACT` the log has none. A build from before batches would report a log that contains one as corrupt, so don't open such a log with an older VaultDB (compact it first if you have to).
 
 ### How expiring keys work
 
@@ -804,6 +807,41 @@ vaultdb> EXISTS user:1:name user:1:email
 (integer) 0
 ```
 
+### How transactions work
+
+`MSET` and `RENAME` are all or nothing, but only for what one command can do. `MULTI` lets you group any key-value commands: after it, each command replies `QUEUED` and is kept in a list, and `EXEC` runs the list as one transaction.
+
+```
+vaultdb> MSET balance:ali 100 balance:sara 0
+OK
+vaultdb> MULTI
+OK
+vaultdb(TX)> DECRBY balance:ali 30
+QUEUED
+vaultdb(TX)> INCRBY balance:sara 30
+QUEUED
+vaultdb(TX)> SET transfer:last "ali to sara, 30" EX 86400
+QUEUED
+vaultdb(TX)> MGET balance:ali balance:sara
+QUEUED
+vaultdb(TX)> EXEC
+1) (integer) 70
+2) (integer) 30
+3) OK
+4) 1) "70"
+   2) "30"
+```
+
+Three things make it one step:
+
+- **Nobody else runs in between.** `EXEC` holds the store's write lock for the whole list, so another client never sees Ali's 30 gone but not yet at Sara's, and can't change either balance half way through.
+- **One log record.** Inside the transaction, writes are applied to memory (so later commands see earlier ones) but kept back from the log. At the end they all go out as one `BATCH` record, the same kind `MSET` uses, so a crash keeps the whole transaction or none of it, and the whole group costs one fsync instead of one per command. If that last write fails (the disk is full, or the group adds up to more than a batch can hold), every change is undone in memory from the old values saved along the way, and `EXEC` replies with an error.
+- **Time stands still.** Every command in the transaction sees the same "now", so a key can't expire between the third command and the fourth.
+
+Like Redis, there are two kinds of error. A command that's wrong before it runs (an unknown command, broken quotes, or something that can't be in a transaction) is refused when you type it, and then `EXEC` throws the whole transaction away rather than run the part that was right. A command that only fails when it runs, like `RENAME` of a key that doesn't exist, gets its error in its slot and the others still happen; there is no rollback for that, the same as Redis. SQL and vector commands keep state of their own outside the key-value store, so they can't be queued yet.
+
+Each connection to the server (and the shell) has its own queue, so one client's `MULTI` never catches another's commands, and a client that disconnects in the middle of one leaves nothing behind. In code, the store side is `Store.Atomically` in `internal/store/tx.go`, and the queue is `engine.Session` in `internal/engine/session.go`.
+
 ### How the B-tree index works
 
 Keys are kept in a **B-tree**, the structure behind the indexes in Postgres, MySQL and SQLite. Each node holds a sorted list of 31 to 63 keys, and a node with *n* keys has *n + 1* children holding the keys that fall between them:
@@ -870,6 +908,8 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 14b. `RENAME` and `RENAMENX`: move a key and its expiry in one `BATCH` record
 - [x] 14c. `DEL` and `EXISTS` with many keys: an all-or-nothing multi-key delete in one `BATCH` record
 - [x] 14d. `COPY`: duplicate a key and its expiry in one record, with `REPLACE` to overwrite
+- [x] 15. Transactions: `MULTI`, `EXEC`, `DISCARD`, run with no other client in between and saved as one `BATCH` record
+- [ ] 15b. `WATCH`, so a transaction can be cancelled if a key it read has changed
 
 ## Author
 
