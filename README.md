@@ -12,9 +12,9 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 
 | | |
 |---|---|
-| Code | about 10,800 lines of Go, plus 7,900 lines of tests |
-| Tests | 243 tests and 6 fuzz tests, all passing under Go's race detector |
-| Test coverage | 92.4% of the database packages (`internal/`) |
+| Code | about 11,100 lines of Go, plus 8,400 lines of tests |
+| Tests | 259 tests and 6 fuzz tests, all passing under Go's race detector |
+| Test coverage | 92.5% of the database packages (`internal/`) |
 | Dependencies | none: only the Go standard library |
 | Key-value reads | 597 ns per lookup at 100,000 keys, 7.7x faster than SQLite, which in turn wins every SQL query test ([details](#vaultdb-vs-sqlite)) |
 | Durable writes | 161 µs per write with fsync, 1.4x faster than SQLite |
@@ -23,7 +23,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 
 ## Status
 
-**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands with no other client in between and save them as one crash-safe log record, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
+**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands with no other client in between and save them as one crash-safe log record, with `WATCH` to cancel one if a key it depends on changed first, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
 
 ## Quick start
 
@@ -580,6 +580,8 @@ The decoder checks everything it reads (value count, each tag against the column
 | `MULTI` | Start a transaction: until `EXEC` or `DISCARD`, commands reply `QUEUED` instead of running. SQL, vector commands, `CLEAR` and `COMPACT` can't be queued |
 | `EXEC` | Run every queued command as one step and reply with each one's reply, in order. No other client runs anything in between, and the changes go to the log as one record, so a crash keeps all of them or none. A command that fails while running just gets its error and the rest still run; a command refused while queuing makes `EXEC` discard the whole transaction |
 | `DISCARD` | Throw the queued commands away and leave the transaction |
+| `WATCH <key> [key ...]` | Watch keys for the next `EXEC`: if any of them is written to, by any client, or runs out of time before `EXEC`, nothing in the transaction runs and `EXEC` replies `(nil)`. Not allowed inside `MULTI`. `EXEC` and `DISCARD` stop watching either way |
+| `UNWATCH` | Stop watching keys |
 | `KEYS` | List every key, sorted |
 | `SCAN <from> <to> [limit]` | Keys from `<from>` up to (not including) `<to>`, sorted. `""` means no start or no end |
 | `PREFIX <prefix> [limit]` | Keys starting with `<prefix>`, sorted |
@@ -607,7 +609,7 @@ The decoder checks everything it reads (value count, each tag against the column
 vaultdb/
   cmd/vaultdb/        entry point: the interactive shell and command-line flags
   internal/parser/    turns a line of text into a command
-  internal/engine/    runs commands, returns replies; a session per client holds its MULTI queue
+  internal/engine/    runs commands, returns replies; a session per client holds its MULTI queue and watched keys
   internal/store/     the data: B-tree in memory, write-ahead rule, compaction, transactions
   internal/btree/     sorted in-memory index: insert with splits, delete with borrow/merge, range walks
   internal/sql/       SQL lexer, recursive descent parser, AST, executor, binary row format, result tables
@@ -842,6 +844,28 @@ Like Redis, there are two kinds of error. A command that's wrong before it runs 
 
 Each connection to the server (and the shell) has its own queue, so one client's `MULTI` never catches another's commands, and a client that disconnects in the middle of one leaves nothing behind. In code, the store side is `Store.Atomically` in `internal/store/tx.go`, and the queue is `engine.Session` in `internal/engine/session.go`.
 
+#### Check, then act: WATCH
+
+A transaction stops anyone getting in between its commands, but usually you read something *before* deciding what to queue: is there a seat left, is the balance big enough? Another client can change it between your read and your `EXEC`. `WATCH` catches that. It locks nothing; it just remembers the keys, and if any of them changed by the time `EXEC` runs, the whole transaction is skipped and `EXEC` replies `(nil)`. You read again and retry.
+
+```
+vaultdb> WATCH seats
+OK
+vaultdb> GET seats
+"1"
+vaultdb> MULTI
+OK
+vaultdb(TX)> DECR seats
+QUEUED
+                          (meanwhile another client takes the last seat: DECR seats)
+vaultdb(TX)> EXEC
+(nil)
+vaultdb> GET seats
+"0"
+```
+
+How it works: the store keeps a version number for each key that some client is watching (and nothing for any other key). Every write that touches a watched key bumps it, whether it comes from a plain `SET`, one key of an `MSET` or `RENAME`, or another client's transaction. `WATCH` notes the version it saw and whether the key existed; `EXEC` checks them while already holding the write lock, so nothing can change between the check and the run. A key that existed and has since expired, or been wiped by `CLEAR`, counts as changed. Writes that change nothing (`DEL` of a missing key, `SET ... NX` on a taken one) don't count; writing the same value back does, like Redis. A client's own writes count too. Each client can watch up to 10,000 keys, and they're forgotten on `EXEC`, `DISCARD`, `UNWATCH` or disconnect; `INFO` shows how many are being watched. The code is `internal/store/watch.go`.
+
 ### How the B-tree index works
 
 Keys are kept in a **B-tree**, the structure behind the indexes in Postgres, MySQL and SQLite. Each node holds a sorted list of 31 to 63 keys, and a node with *n* keys has *n + 1* children holding the keys that fall between them:
@@ -909,7 +933,7 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 14c. `DEL` and `EXISTS` with many keys: an all-or-nothing multi-key delete in one `BATCH` record
 - [x] 14d. `COPY`: duplicate a key and its expiry in one record, with `REPLACE` to overwrite
 - [x] 15. Transactions: `MULTI`, `EXEC`, `DISCARD`, run with no other client in between and saved as one `BATCH` record
-- [ ] 15b. `WATCH`, so a transaction can be cancelled if a key it read has changed
+- [x] 15b. `WATCH` and `UNWATCH`: a transaction is skipped if a key it read has changed since
 
 ## Author
 

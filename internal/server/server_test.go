@@ -263,3 +263,49 @@ func TestMultiPerConnection(t *testing.T) {
 		t.Fatalf("GET k after the client left mid-MULTI: %s", got)
 	}
 }
+
+func TestWatchAcrossConnections(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := store.New()
+	srv := New(engine.New(st), Options{})
+	go srv.Serve(ln)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		srv.Shutdown(ctx)
+	})
+	addr := ln.Addr().String()
+	a, b := dial(t, addr), dial(t, addr)
+	steps := []struct {
+		c       *client.Client
+		in, out string
+	}{
+		{a, "SET seats 1", "OK"},
+		{a, "WATCH seats", "OK"},
+		{b, "WATCH seats", "OK"},
+		{a, "MULTI", "OK"},
+		{a, "DECR seats", "QUEUED"},
+		{b, "MULTI", "OK"},
+		{b, "DECR seats", "QUEUED"},
+		{a, "EXEC", "1) (integer) 0"}, // a gets the last seat
+		{b, "EXEC", "(nil)"},          // b's view was stale, so nothing ran
+		{b, "GET seats", `"0"`},
+		{b, "WATCH seats other", "OK"},
+	}
+	for _, s := range steps {
+		if got := do(t, s.c, s.in); got != s.out {
+			t.Fatalf("%s\n got: %s\nwant: %s", s.in, got, s.out)
+		}
+	}
+	b.Close() // gone while watching: the server must forget b's keys
+	deadline := time.Now().Add(2 * time.Second)
+	for st.Stats().WatchedKeys != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d keys still watched after the client left", st.Stats().WatchedKeys)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

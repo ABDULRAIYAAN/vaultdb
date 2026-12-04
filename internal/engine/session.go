@@ -30,6 +30,18 @@ import (
 // command that can't be in a transaction) is refused when it's queued, and
 // then EXEC discards the whole transaction instead of running part of what
 // was meant.
+//
+// WATCH is the other half. A client usually reads something before it
+// decides what to queue, and another client can change it in between.
+//
+//	WATCH k ...  remember these keys; if any of them is written to (or
+//	             runs out of time) before EXEC, EXEC runs nothing and
+//	             replies (nil), so the client can read again and retry
+//	UNWATCH      forget them
+//
+// The check happens inside the same store.Atomically call that runs the
+// queue, so no write can slip in between the check and the run. EXEC and
+// DISCARD forget the watched keys either way, like in Redis.
 
 // MaxQueued is the most commands one MULTI can queue. Each is kept in
 // memory until EXEC, so without a limit one client could grow the queue
@@ -49,6 +61,7 @@ var txCommands = map[string]bool{
 	"EXISTS": true, "EXPIRE": true, "PEXPIRE": true, "EXPIREAT": true, "PEXPIREAT": true,
 	"EXPIRETIME": true, "PEXPIRETIME": true, "TTL": true, "PTTL": true, "PERSIST": true,
 	"KEYS": true, "SCAN": true, "PREFIX": true, "COUNT": true, "INFO": true, "HELP": true,
+	"UNWATCH": true, // allowed, like in Redis, but EXEC unwatches anyway
 }
 
 // Session runs one client's commands. It is not safe to use from more than
@@ -58,11 +71,20 @@ type Session struct {
 	multi  bool             // between MULTI and EXEC/DISCARD
 	queue  []parser.Command // what EXEC will run
 	failed bool             // a command was refused while queuing
+	watch  *store.Watch     // keys WATCHed since the last EXEC, DISCARD or UNWATCH
 }
 
 // NewSession starts a session on e.
 func (e *Engine) NewSession() *Session {
 	return &Session{eng: e}
+}
+
+// Close forgets the session's watched keys. Call it when the client goes
+// away, or the store keeps tracking keys nobody is watching any more. The
+// session can still be used afterwards.
+func (s *Session) Close() {
+	s.unwatch()
+	s.reset()
 }
 
 // InTransaction reports whether MULTI has been called and not yet ended by
@@ -82,6 +104,11 @@ func (s *Session) ExecuteLine(line string) string {
 			return usage(first)
 		}
 		return s.control(first)
+	case "WATCH", "UNWATCH":
+		if !s.multi {
+			return s.watchCommand(line)
+		}
+		// Inside MULTI: WATCH is refused and UNWATCH queued, by enqueue.
 	}
 	if !s.multi {
 		return s.eng.ExecuteLine(line)
@@ -100,15 +127,54 @@ func (s *Session) control(name string) string {
 	case !s.multi:
 		return "(error) " + name + " without MULTI"
 	case name == "DISCARD":
+		s.unwatch()
 		s.reset()
 		return "OK"
 	}
-	queue, failed := s.queue, s.failed
+	queue, failed, w := s.queue, s.failed, s.watch
 	s.reset()
+	defer s.unwatch() // after execAll, which needs the watch to check it
 	if failed {
 		return "(error) EXECABORT the transaction was discarded because a command in it was refused"
 	}
-	return s.eng.execAll(queue)
+	return s.eng.execAll(queue, w)
+}
+
+// watchCommand runs WATCH or UNWATCH outside MULTI.
+func (s *Session) watchCommand(line string) string {
+	cmd, err := parser.Parse(line)
+	if err != nil {
+		return "(error) " + err.Error()
+	}
+	if cmd.Name == "UNWATCH" {
+		if len(cmd.Args) != 0 {
+			return usage("UNWATCH")
+		}
+		s.unwatch()
+		return "OK"
+	}
+	if len(cmd.Args) == 0 {
+		return usage("WATCH <key> [key ...]")
+	}
+	if s.watch == nil {
+		s.watch = s.eng.store.NewWatch()
+	}
+	switch err := s.watch.Add(cmd.Args...); err {
+	case nil:
+		return "OK"
+	case store.ErrTooManyWatched:
+		return fmt.Sprintf("(error) a client can watch at most %d keys", store.MaxWatchedKeys)
+	default:
+		return "(error) " + err.Error()
+	}
+}
+
+// unwatch forgets every watched key.
+func (s *Session) unwatch() {
+	if s.watch != nil {
+		s.watch.Release()
+		s.watch = nil
+	}
 }
 
 // enqueue checks one line typed inside MULTI and queues it.
@@ -139,7 +205,7 @@ func (s *Session) enqueue(line, first string) string {
 // notInTx is the commands that exist but can't be queued, so they get a
 // clearer error than "unknown command".
 var notInTx = map[string]bool{
-	"CLEAR": true, "COMPACT": true,
+	"CLEAR": true, "COMPACT": true, "WATCH": true,
 	"VCREATE": true, "VDROP": true, "VADD": true, "VGET": true, "VDEL": true,
 	"VSEARCH": true, "VCOLLECTIONS": true,
 }
@@ -155,13 +221,19 @@ func (s *Session) reset() {
 	s.multi, s.queue, s.failed = false, nil, false
 }
 
-// execAll runs cmds as one transaction and lists their replies.
-func (e *Engine) execAll(cmds []parser.Command) string {
-	if len(cmds) == 0 {
+// execAll runs cmds as one transaction and lists their replies. If w is
+// set and one of its keys has changed, it runs nothing and replies (nil).
+func (e *Engine) execAll(cmds []parser.Command, w *store.Watch) string {
+	if len(cmds) == 0 && w == nil {
 		return "(empty)"
 	}
 	replies := make([]string, len(cmds))
+	aborted := false
 	err := e.store.Atomically(func(tx *store.Store) {
+		if w != nil && tx.Changed(w) {
+			aborted = true
+			return
+		}
 		// Only key-value commands get here, and those use nothing but the
 		// store, so an engine over tx runs them unchanged.
 		te := &Engine{store: tx}
@@ -169,8 +241,13 @@ func (e *Engine) execAll(cmds []parser.Command) string {
 			replies[i] = te.Execute(c)
 		}
 	})
-	if err != nil {
+	switch {
+	case err != nil:
 		return "(error) the transaction failed and nothing was changed: " + err.Error()
+	case aborted:
+		return "(nil)" // like Redis: a watched key changed, so nothing ran
+	case len(cmds) == 0:
+		return "(empty)"
 	}
 	return numberedList(replies)
 }

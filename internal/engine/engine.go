@@ -65,6 +65,8 @@ const HelpText = `Commands:
   MULTI               start a transaction: commands are queued, not run
   EXEC                run the queued commands as one all-or-nothing step
   DISCARD             throw the queued commands away
+  WATCH <key> ...     make the next EXEC do nothing if one of these keys changes
+  UNWATCH             stop watching keys
   HELP                show this list
   EXIT                quit
 
@@ -546,6 +548,15 @@ func (e *Engine) Execute(cmd parser.Command) string {
 		}
 		return formatPairs(e.store.Prefix(cmd.Args[0], limit))
 
+	case "UNWATCH":
+		// Watched keys belong to a Session, which handles UNWATCH itself.
+		// This is UNWATCH queued inside MULTI (EXEC unwatches anyway) or
+		// sent to an engine with no session, where nothing is watched.
+		if len(cmd.Args) != 0 {
+			return usage("UNWATCH")
+		}
+		return "OK"
+
 	case "COUNT":
 		if len(cmd.Args) != 0 {
 			return usage("COUNT")
@@ -570,6 +581,9 @@ func (e *Engine) Execute(cmd parser.Command) string {
 		expiring := ""
 		if st.Expiring > 0 {
 			expiring = fmt.Sprintf("\nkeys with an expiry: %d", st.Expiring)
+		}
+		if st.WatchedKeys > 0 {
+			expiring += fmt.Sprintf("\nwatched keys: %d", st.WatchedKeys)
 		}
 		if !st.Persistent {
 			return fmt.Sprintf("mode: in-memory (nothing saved)\nkeys: %d", st.Keys) + expiring

@@ -144,8 +144,9 @@ func (s *Server) handle(conn net.Conn) {
 
 	// Each client has its own session, so a MULTI from one client queues
 	// only that client's commands, and a client that disconnects mid-MULTI
-	// leaves nothing behind.
+	// leaves nothing behind (Close also forgets any keys it was watching).
 	sess := s.eng.NewSession()
+	defer sess.Close()
 	r := bufio.NewReaderSize(conn, 64*1024)
 	for {
 		// Checked every loop: a client that was mid-command when Shutdown

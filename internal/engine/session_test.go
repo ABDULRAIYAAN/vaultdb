@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ABDULRAIYAAN/vaultdb/internal/parser"
 	"github.com/ABDULRAIYAAN/vaultdb/internal/store"
@@ -162,4 +163,117 @@ func TestSessionsAreSeparateAndExecPersists(t *testing.T) {
 	}
 	defer st.Close()
 	runSteps(t, New(st).NewSession(), []step{{`MGET x y z`, "1) \"1\"\n2) \"2\"\n3) \"3\""}})
+}
+
+func TestWatchAbortsExecWhenAKeyChanges(t *testing.T) {
+	e := New(store.New())
+	a, b := e.NewSession(), e.NewSession()
+	runSteps(t, a, []step{
+		{`SET balance 100`, `OK`},
+		{`WATCH balance`, `OK`},
+		{`GET balance`, `"100"`},
+		{`MULTI`, `OK`},
+		{`DECRBY balance 30`, `QUEUED`},
+	})
+	runSteps(t, b, []step{{`SET balance 10`, `OK`}}) // someone else gets in first
+	runSteps(t, a, []step{
+		{`EXEC`, `(nil)`},
+		{`GET balance`, `"10"`}, // the DECRBY never ran
+		// EXEC forgot the watch, so the retry goes through.
+		{`WATCH balance`, `OK`},
+		{`MULTI`, `OK`},
+		{`DECRBY balance 3`, `QUEUED`},
+		{`EXEC`, `1) (integer) 7`},
+	})
+	if n := e.store.Stats().WatchedKeys; n != 0 {
+		t.Fatalf("%d keys still watched after EXEC", n)
+	}
+}
+
+func TestWatchOwnWritesAndExpiry(t *testing.T) {
+	s := New(store.New()).NewSession()
+	runSteps(t, s, []step{
+		// A write from the same client counts too, like Redis.
+		{`WATCH k`, `OK`},
+		{`SET k 1`, `OK`},
+		{`MULTI`, `OK`},
+		{`EXEC`, `(nil)`},
+		// Untouched: EXEC with an empty queue is still empty.
+		{`WATCH k`, `OK`},
+		{`MULTI`, `OK`},
+		{`EXEC`, `(empty)`},
+		// Running out of time is a change.
+		{`SET t 1 PX 1`, `OK`},
+		{`WATCH t "other key"`, `OK`},
+	})
+	time.Sleep(5 * time.Millisecond)
+	runSteps(t, s, []step{
+		{`MULTI`, `OK`},
+		{`SET t 2`, `QUEUED`},
+		{`EXEC`, `(nil)`},
+		{`EXISTS t`, `(integer) 0`},
+	})
+}
+
+func TestUnwatchAndDiscard(t *testing.T) {
+	e := New(store.New())
+	s := e.NewSession()
+	runSteps(t, s, []step{
+		{`WATCH a b`, `OK`},
+		{`UNWATCH`, `OK`},
+		{`SET a 1`, `OK`},
+		{`MULTI`, `OK`},
+		{`GET a`, `QUEUED`},
+		{`EXEC`, `1) "1"`},
+		// DISCARD forgets watched keys too.
+		{`WATCH a`, `OK`},
+		{`MULTI`, `OK`},
+		{`DISCARD`, `OK`},
+		{`SET a 2`, `OK`},
+		{`MULTI`, `OK`},
+		{`GET a`, `QUEUED`},
+		{`EXEC`, `1) "2"`},
+		// UNWATCH inside MULTI is queued and replies OK; the check still
+		// happens, since it runs as part of EXEC.
+		{`WATCH a`, `OK`},
+		{`SET a 3`, `OK`},
+		{`MULTI`, `OK`},
+		{`UNWATCH`, `QUEUED`},
+		{`EXEC`, `(nil)`},
+		{`MULTI`, `OK`},
+		{`unwatch`, `QUEUED`},
+		{`EXEC`, `1) OK`},
+		{`UNWATCH x`, `(error) usage: UNWATCH`},
+		{`WATCH`, `(error) usage: WATCH <key> [key ...]`},
+		{`WATCH ""`, `(error) key must not be empty`},
+		{`WATCH "broken`, `(error) unclosed quote`},
+	})
+	if n := e.store.Stats().WatchedKeys; n != 0 {
+		t.Fatalf("%d keys still watched", n)
+	}
+}
+
+func TestWatchInsideMultiIsRefused(t *testing.T) {
+	s := New(store.New()).NewSession()
+	runSteps(t, s, []step{
+		{`MULTI`, `OK`},
+		{`SET k 1`, `QUEUED`},
+		{`WATCH k`, `(error) WATCH can't be used inside MULTI (the transaction will be discarded)`},
+		{`EXEC`, `(error) EXECABORT the transaction was discarded because a command in it was refused`},
+		{`EXISTS k`, `(integer) 0`},
+	})
+}
+
+func TestWatchShowsInInfoAndCloseReleases(t *testing.T) {
+	e := New(store.New())
+	s := e.NewSession()
+	runSteps(t, s, []step{
+		{`WATCH a b c`, `OK`},
+		{`INFO`, "mode: in-memory (nothing saved)\nkeys: 0\nwatched keys: 3"},
+	})
+	s.Close()
+	if n := e.store.Stats().WatchedKeys; n != 0 {
+		t.Fatalf("%d keys still watched after Close", n)
+	}
+	runSteps(t, s, []step{{`INFO`, "mode: in-memory (nothing saved)\nkeys: 0"}})
 }

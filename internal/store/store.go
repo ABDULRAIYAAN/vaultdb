@@ -101,6 +101,10 @@ type state struct {
 	// tx is the running transaction, or nil. While it is set, writes are
 	// applied to memory and kept back from the log until the end.
 	tx *txState
+
+	// watched holds a version number for every key some Watch is looking
+	// at (see watch.go), and nothing for any other key.
+	watched map[string]*watchedKey
 }
 
 // New creates an empty in-memory Store. Nothing is saved to disk.
@@ -110,6 +114,7 @@ func New() *Store {
 		liveBytes: int64(aol.FileHeaderSize),
 		expires:   map[string]int64{},
 		now:       time.Now,
+		watched:   map[string]*watchedKey{},
 	}}
 }
 
@@ -175,6 +180,11 @@ func Open(path string, opts Options) (*Store, OpenInfo, error) {
 // liveBytes counts what compaction would write: one SET per key, or one
 // SETEX (DeadlineSize bytes bigger) for a key with a deadline.
 func (s *Store) apply(r aol.Record) {
+	// Let any Watch on the key know it changed. A batch reaches this once
+	// per key through the calls below. CLEAR has no key (see watch.go).
+	if r.Op != aol.OpBatch && r.Op != aol.OpClear {
+		s.touch(r.Key)
+	}
 	switch r.Op {
 	case aol.OpSet:
 		// A plain SET replaces the value and any deadline, like in Redis.
@@ -475,6 +485,7 @@ type Stats struct {
 	Compactions    int   // compactions since the store was opened
 	AutoCompact    bool
 	LastCompactErr error
+	WatchedKeys    int // keys some client is watching (WATCH)
 }
 
 // Stats returns current statistics.
@@ -489,6 +500,7 @@ func (s *Store) Stats() Stats {
 		Compactions:    s.compactions,
 		AutoCompact:    s.opts.AutoCompact,
 		LastCompactErr: s.lastCompactErr,
+		WatchedKeys:    s.watchedCount(),
 	}
 	st.LiveBytes = s.liveBytes
 	if s.log != nil {

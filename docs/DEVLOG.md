@@ -480,3 +480,25 @@ Tests: a transaction with counters, an expiry, an `MSET` inside it, a `DEL` and 
 README numbers: 243 tests and 6 fuzz tests, 92.4% coverage.
 
 Next: `WATCH`, so a transaction can be told to give up if a key it read changed since. The playground's WebAssembly file also needs a rebuild before `MULTI` works there.
+
+## 2026-12-04: WATCH and UNWATCH
+
+Yesterday's transactions stop anyone getting in between the commands inside `MULTI`, but they can't help with the read that usually comes before it. To sell the last seat you `GET seats`, see 1, and queue `DECR seats`. Another client can do the same thing at the same time, and both transactions run fine one after the other: two tickets, one seat. Today I added `WATCH key [key ...]` and `UNWATCH`, like in Redis. If any watched key changed between `WATCH` and `EXEC`, nothing in the transaction runs, `EXEC` replies `(nil)`, and the client reads again and retries.
+
+Why: this is the missing half of transactions. `INCR` and friends cover the simple cases, but anything of the form "read, decide, write" (a seat check, a balance check before a transfer, updating a value you computed on the client) needs either a lock or a way to notice the read went stale. `WATCH` is the second: it never blocks anyone, so a slow client can't hold up the rest.
+
+How it works (`internal/store/watch.go`):
+
+- The store keeps a version number for every key that at least one client is watching, and nothing for any other key, so a database with no watchers pays one empty-map lookup per write.
+- `apply`, which every write goes through (plain commands, each key of a batch, and writes staged inside someone else's transaction), bumps the version of the key it touches.
+- A `Watch` remembers the version it saw for each key and whether the key was live. `Changed` says yes if a version moved, or if a key that was live is now gone. That second check is what catches expiry, since a key running out of time isn't a write. It also covers `CLEAR`, which I first gave its own hook until a test showed the hook could never change the answer, so I took it out.
+- `EXEC` calls `Changed` inside `Store.Atomically`, while it already holds the write lock. Checking first and then taking the lock would leave a gap for another write, which is the exact bug `WATCH` is meant to stop.
+- Writes that change nothing (`DEL` of a missing key, `SET ... NX` on a taken key, `RENAMENX` onto a taken name) don't bump anything, because they never reach `apply`. Writing the same value back does count, the same as Redis, and so do the client's own writes.
+- Each watched key is reference counted across clients, and the session lets go of its keys on `EXEC` (run or skipped), `DISCARD`, `UNWATCH`, and `Close`. The TCP server now closes the session when a client disconnects, and the website and WebAssembly build close the old one when they reset a sandbox, so keys nobody watches don't pile up. One client can watch at most 10,000 keys. `INFO` shows how many keys are being watched when there are any.
+- `WATCH` inside `MULTI` is refused and spoils the transaction (Redis does the same). `UNWATCH` inside `MULTI` is allowed and just replies OK in `EXEC`'s list, since `EXEC` unwatches anyway.
+
+Tests: every kind of write (`SET`, same value, create, `DEL`, `INCRBY`, `EXPIRE`, `PERSIST`, `MSET`, both sides of `RENAME`, `COPY`, `APPEND`) marks its watch and leaves a watch on another key alone; writes that change nothing don't count; a key that expires after `WATCH` counts but one that had already expired doesn't, even when it's reaped, until it's set again; `CLEAR` inside and outside a transaction; a transaction seeing its own write through `Changed`; reference counting with two watchers on one key; re-watching keeps the first version; the empty-key and 10,000-key limits; a watch from another store panics; watching doesn't add a byte to the log. The big one is an optimistic counter: 8 goroutines each add 200 to one key using only `GET`, then `SET` inside `Atomically` guarded by `Changed`, and the total has to come out at exactly 1,600. Engine tests cover the replies, the retry after `(nil)`, `DISCARD` and `UNWATCH`, refusal inside `MULTI`, `INFO` and `Close`. A server test has two clients racing for the last seat and checks the server forgets a client's keys when it disconnects. I broke it nine ways on purpose (no version bump on write, no expiry check, re-watching overwriting the first version, releasing a shared key too early, the server not closing sessions, `DISCARD` not unwatching, `EXEC` ignoring the watch, `EXEC` not unwatching, and checking before taking the lock instead of inside it), and each one fails a test. The last one loses 700 to 1,300 of the 1,600 increments.
+
+README numbers: 259 tests and 6 fuzz tests, 92.5% coverage.
+
+Next: the playground's WebAssembly file needs a rebuild so `MULTI` and `WATCH` work there. After that, maybe letting SQL statements into transactions.

@@ -275,6 +275,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	st := sb.st.Stats()
 	if st.LiveBytes > s.opts.MaxDataBytes {
 		sb.st.Clear()
+		sb.eng.Close()
 		sb.eng = engine.New(sb.st).NewSession()
 		reply = fmt.Sprintf("(error) your sandbox went over its %d KB limit, so it was reset", s.opts.MaxDataBytes>>10)
 		st = sb.st.Stats()
@@ -298,6 +299,7 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 	sb.st.Clear()
+	sb.eng.Close()
 	sb.eng = engine.New(sb.st).NewSession()
 	writeJSON(w, http.StatusOK, execReply{Reply: "OK, your sandbox is empty"})
 }
