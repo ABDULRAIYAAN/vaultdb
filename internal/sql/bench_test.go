@@ -138,3 +138,29 @@ func BenchmarkInsertNoIndex(b *testing.B) { benchInsert(b) }
 func BenchmarkInsertTwoIndexes(b *testing.B) {
 	benchInsert(b, `CREATE INDEX by_name ON students (name)`, `CREATE INDEX by_gpa ON students (gpa)`)
 }
+
+// benchJoinTables adds 20,000 enrollments, one per student, to benchTable.
+func benchJoinTables(b *testing.B) *Executor {
+	b.Helper()
+	e := benchTable(b, 20_000)
+	if _, err := e.Exec(`CREATE TABLE enrollments (id INT PRIMARY KEY, student_id INT, grade INT)`); err != nil {
+		b.Fatal(err)
+	}
+	for i := 0; i < 20_000; i++ {
+		if _, err := e.Exec(fmt.Sprintf("INSERT INTO enrollments VALUES (%d, %d, %d)", i, (i*7919)%20_000, i%100)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	return e
+}
+
+// BenchmarkJoin20k joins every student to their enrollment (20,000 of each)
+// with a hash join, and BenchmarkJoinPushed20k only the 100 that a primary key
+// range picks out, which the planner reads without a full scan.
+func BenchmarkJoin20k(b *testing.B) {
+	benchQuery(b, benchJoinTables(b), `SELECT s.name, e.grade FROM students s JOIN enrollments e ON e.student_id = s.id`)
+}
+
+func BenchmarkJoinPushed20k(b *testing.B) {
+	benchQuery(b, benchJoinTables(b), `SELECT s.name, e.grade FROM enrollments e JOIN students s ON s.id = e.student_id WHERE e.id BETWEEN 5000 AND 5099`)
+}

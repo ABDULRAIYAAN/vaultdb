@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -22,6 +23,53 @@ func TestLex(t *testing.T) {
 	}
 	if toks[1].Kind != TokIdent || toks[0].Kind != TokKeyword || toks[9].Kind != TokNumber || toks[13].Kind != TokString {
 		t.Fatal("wrong token kinds")
+	}
+}
+
+func TestLexQualifiedNames(t *testing.T) {
+	toks, err := Lex(`s.name, e.Course .5 x.1 order.by`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, tk := range toks {
+		got = append(got, fmt.Sprintf("%d:%s", tk.Kind, tk.Text))
+	}
+	// A dot between two names joins them into one identifier, even when
+	// the first half is a keyword; a dot before a digit is still a number.
+	want := []string{"1:s.name", "5:,", "1:e.Course", "3:.5", "1:x", "3:.1", "1:order.by", "0:"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tokens\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestParseJoin(t *testing.T) {
+	st, err := Parse(`SELECT s.name, COUNT(e.id) FROM Students AS S LEFT OUTER JOIN enrollments e ON e.student_id = s.id
+		INNER JOIN courses ON code = e.course JOIN x ON TRUE WHERE s.id > 1 GROUP BY s.name ORDER BY s.name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Select{
+		Items: []SelectItem{{Column: "s.name"}, {Agg: &Aggregate{Func: "COUNT", Column: "e.id"}}},
+		Table: "students",
+		Alias: "s",
+		Joins: []Join{
+			{Left: true, Table: "enrollments", Alias: "e", On: bin("=", col("e.student_id"), col("s.id"))},
+			{Table: "courses", On: bin("=", col("code"), col("e.course"))},
+			{Table: "x", On: lit(true)},
+		},
+		Where:   bin(">", col("s.id"), lit(int64(1))),
+		GroupBy: []string{"s.name"},
+		OrderBy: "s.name",
+		Limit:   -1,
+	}
+	if !reflect.DeepEqual(st, want) {
+		t.Fatalf("got  %+v\nwant %+v", st, want)
+	}
+	// Words that start a join are never taken as an alias, and columns may
+	// still be called left or on.
+	if _, err := Parse(`SELECT left, on FROM t WHERE left = on`); err != nil {
+		t.Fatal(err)
 	}
 }
 

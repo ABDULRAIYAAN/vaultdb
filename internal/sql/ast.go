@@ -78,10 +78,19 @@ type Insert struct {
 // DISTINCT drops result rows that are exact copies of an earlier one:
 //
 //	SELECT DISTINCT dept FROM students
+//
+// JOIN adds more tables, each matched to the rows so far by its ON condition:
+//
+//	SELECT s.name, e.course FROM students s JOIN enrollments e ON e.student_id = s.id
+//
+// Column names may then be written as table.column (or alias.column), and
+// must be, when two of the tables have a column with the same name.
 type Select struct {
 	Distinct bool         // SELECT DISTINCT: keep only the first of identical result rows
 	Items    []SelectItem // empty means *
 	Table    string
+	Alias    string     // FROM students s: the name the rest of the query uses for Table, or ""
+	Joins    []Join     // the tables after the first one, in the order written
 	Where    Expr       // nil means every row
 	GroupBy  []string   // empty means no grouping
 	Having   Expr       // nil means keep every group
@@ -89,6 +98,18 @@ type Select struct {
 	OrderAgg *Aggregate // ORDER BY COUNT(*): sort groups by an aggregate instead
 	Desc     bool
 	Limit    int // -1 means no limit
+}
+
+// Join is one "[INNER | LEFT] JOIN table [alias] ON condition" in a SELECT.
+//
+// An inner join keeps each pair of rows (one from the tables so far, one from
+// Table) for which On is TRUE. A LEFT join also keeps a row from the tables so
+// far that matched nothing, with NULL in every column of Table.
+type Join struct {
+	Left  bool // LEFT JOIN (or LEFT OUTER JOIN)
+	Table string
+	Alias string // "" means the table is called by its own name
+	On    Expr
 }
 
 // SelectItem is one entry in a select list: either a plain column or an
@@ -182,7 +203,8 @@ type Expr interface{ expr() }
 // nil (NULL), int64, float64, string or bool.
 type Literal struct{ Value any }
 
-// ColumnRef is a column name used inside an expression.
+// ColumnRef is a column name used inside an expression. It may be qualified
+// with a table or alias, like "s.name".
 type ColumnRef struct{ Name string }
 
 // Binary is "Left Op Right". Op is one of = != < <= > >= AND OR.

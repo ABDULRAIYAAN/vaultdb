@@ -87,6 +87,8 @@ SQL (tables are stored as keys under sql:):
   SELECT active, COUNT(*), AVG(gpa) FROM students GROUP BY active ORDER BY COUNT(*) DESC
   SELECT active, COUNT(*) FROM students GROUP BY active HAVING AVG(gpa) > 3.5
   SELECT DISTINCT active FROM students  |  SELECT COUNT(DISTINCT gpa) FROM students
+  SELECT s.name, e.course FROM students s JOIN enrollments e ON e.student_id = s.id
+  SELECT s.name, e.course FROM students s LEFT JOIN enrollments e ON e.student_id = s.id
   UPDATE students SET gpa = 4.0 WHERE id = 1
   DELETE FROM students WHERE id = 2
   EXPLAIN SELECT * FROM students WHERE id > 1 AND gpa > 3   (how it runs, without running it)

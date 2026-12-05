@@ -502,3 +502,34 @@ Tests: every kind of write (`SET`, same value, create, `DEL`, `INCRBY`, `EXPIRE`
 README numbers: 259 tests and 6 fuzz tests, 92.5% coverage.
 
 Next: the playground's WebAssembly file needs a rebuild so `MULTI` and `WATCH` work there. After that, maybe letting SQL statements into transactions.
+
+## 2026-12-05: JOIN and LEFT JOIN
+
+SQL in VaultDB could only ever look at one table. That's fine for a demo, but the first thing anyone does with two tables is ask a question across both: which students are in which course, who hasn't enrolled in anything, the average grade per department. Today I added joins:
+
+```sql
+SELECT s.name, e.course FROM students s JOIN enrollments e ON e.student_id = s.id
+SELECT s.name FROM students s LEFT JOIN enrollments e ON e.student_id = s.id WHERE e.id IS NULL
+```
+
+`JOIN`/`INNER JOIN` and `LEFT [OUTER] JOIN`, chained across any number of tables, with aliases (`students s`, `students AS s`) and `table.column` names. Everything else in `SELECT` works on the joined rows.
+
+Why now: joins were the biggest missing piece of the SQL side, and the planner and indexes from last month were the groundwork they needed. A join that has to read a whole table for every row on the other side is useless past a few hundred rows; one that can fetch matching rows by key is not.
+
+How it works (`internal/sql/join.go`):
+
+- The lexer reads `s.name` as one identifier token, so the parser barely changed: `FROM` now takes an optional alias and then any number of `JOIN ... ON ...` clauses. `JOIN`, `LEFT`, `ON` and friends are words, not keywords, so a column called `left` still works. Table and column names in `CREATE TABLE`, `INSERT` and `SET` can't contain a dot.
+- A joined row is just each table's columns side by side. I build a made-up schema for it with columns named `s.id`, `s.name`, `e.course`, and resolve every name in the query to one of those first (`name` has to be in exactly one table, `s.name` has to exist in `s`, `ON` can't look at a table joined after it). After that, all the single-table code runs unchanged on the joined rows: `WHERE`, `GROUP BY`, aggregates, `HAVING`, `ORDER BY`, `DISTINCT`, `LIMIT`. I split `selectRows` so the part after reading rows (`finishSelect`) is shared. The GROUP BY checks that used to run in the parser now run after resolving when a query has joins or dotted names, since `dept` and `s.dept` are the same column.
+- `WHERE` and `ON` are split at top-level `AND`s, and pieces about one table are pushed down to that table's read, where the existing planner can use the primary key or an index. The full condition is still checked on every joined row at the end. `WHERE` pieces about the right side of a `LEFT JOIN` are not pushed, since they must see the `NULL` rows the join adds; `ON` pieces about the right side are, since a row that fails them can never match.
+- An equality in `ON` between the new table and an earlier one becomes a hash join: the new table's rows go in a map by that value, numbers as float64 so the `INT` 2 and `FLOAT` 2.0 meet, `NULL`s left out. If that column is the primary key or indexed and there are at most 1,000 different values to look up, the values become an `IN (...)` on the new table's read and the planner fetches just those rows. A `FLOAT` with a fraction can't equal an `INT` so it's skipped, and a whole `FLOAT` above 2^53 turns the lookup off, because it compares equal to several `INT`s and a key lookup would only find one.
+- Joining `TEXT` to `INT` in `ON` is reported before any row is read, like other typos. A join that would make more than a million rows stops with an error.
+- Headings are plain column names unless two would look the same, then they keep the table (`s.id`, `e.id`). `EXPLAIN` shows each table's read, the join type and the final filter.
+- `table.column` also works in one-table `SELECT`, `UPDATE` and `DELETE`.
+
+Tests: a table of join queries (inner, left, `ON` vs `WHERE` on a left join, three tables, self join, `INT` = `FLOAT`, aggregates, `DISTINCT`, `LIMIT`), each run with and without the shortcuts; headings; 31 error cases (ambiguous and unknown names, a table used twice, `ON` looking ahead, type mismatch on empty tables, GROUP BY rules, unsupported join types, dotted names where they don't belong); `EXPLAIN` output; the row limit; a counting store that checks a lookup join on 2,000 rows does exactly 3 lookups and no full read, skips fractional floats, falls back to a full read past 2^53 and past 1,000 values; and a randomised test of 600 two- and three-table joins compared against the plain every-pair version. I broke it six ways on purpose (pushing `WHERE` onto a `LEFT JOIN`'s right side, hashing `INT` and `FLOAT` apart, dropping unmatched left rows on a hash join, pushing `ON` pieces about the left table, losing a lookup value, removing the 2^53 check), and each one fails a test.
+
+Numbers, in memory: 20,000 students joined to 20,000 enrollments in about 30 ms. 100 enrollments picked by a key range joined to their students went from 12 ms (reading all students) to 0.24 ms with the lookup join.
+
+README numbers: 269 tests and 6 fuzz tests, 93.0% coverage.
+
+Next: the playground's WebAssembly file still needs a rebuild so `MULTI`, `WATCH` and now `JOIN` work there.

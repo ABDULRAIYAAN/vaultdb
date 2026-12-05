@@ -52,6 +52,9 @@ type Store interface {
 type Executor struct {
 	mu sync.Mutex
 	st Store
+	// noJoinShortcuts turns off the hash join and pushing conditions down
+	// into a join's table reads, so tests can check both give the same rows.
+	noJoinShortcuts bool
 }
 
 // NewExecutor creates an executor on top of st.
@@ -117,10 +120,22 @@ func (e *Executor) Exec(query string) (Result, error) {
 	case Insert:
 		return e.insert(s)
 	case Select:
+		if len(s.Joins) > 0 {
+			return e.selectJoin(s)
+		}
+		if s, err = resolveSingle(s); err != nil {
+			return Result{}, err
+		}
 		return e.selectRows(s)
 	case Update:
+		if s, err = resolveUpdate(s); err != nil {
+			return Result{}, err
+		}
 		return e.update(s)
 	case Delete:
+		if s.Where, err = mapColumns(s.Where, singleTable(s.Table, "")); err != nil {
+			return Result{}, err
+		}
 		return e.deleteRows(s)
 	case Explain:
 		return e.explain(s.Stmt)
@@ -369,7 +384,13 @@ func (e *Executor) selectRows(sel Select) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	return finishSelect(sel, s, rows)
+}
 
+// finishSelect does everything a SELECT does after finding its rows:
+// grouping, sorting, picking columns, DISTINCT and LIMIT. A joined SELECT
+// uses it too, with s describing the joined rows.
+func finishSelect(sel Select, s *schema, rows []storedRow) (Result, error) {
 	if sel.HasAggregates() || len(sel.GroupBy) > 0 {
 		return groupRows(sel, s, rows)
 	}
@@ -824,6 +845,25 @@ func aggregate(a Aggregate, s *schema, rows []storedRow) (any, error) {
 		return sumInt, nil
 	}
 	return sumF, nil
+}
+
+// resolveUpdate removes the table name from qualified column names in an
+// UPDATE, so "WHERE students.id = 1" works like "WHERE id = 1".
+func resolveUpdate(u Update) (Update, error) {
+	f := singleTable(u.Table, "")
+	var err error
+	if u.Where, err = mapColumns(u.Where, f); err != nil {
+		return u, err
+	}
+	set := make([]Assignment, len(u.Set))
+	for i, a := range u.Set {
+		set[i] = a
+		if set[i].Value, err = mapColumns(a.Value, f); err != nil {
+			return u, err
+		}
+	}
+	u.Set = set
+	return u, nil
 }
 
 func (e *Executor) update(u Update) (Result, error) {

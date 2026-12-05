@@ -402,33 +402,32 @@ func (e *Executor) explain(st Statement) (Result, error) {
 	var table string
 	var where Expr
 	var after []string
+	var err error
 	switch x := st.(type) {
 	case Select:
+		if len(x.Joins) > 0 {
+			steps, err := e.explainJoin(x)
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{Message: numberSteps(steps)}, nil
+		}
+		if x, err = resolveSingle(x); err != nil {
+			return Result{}, err
+		}
+		st = x
 		table, where = x.Table, x.Where
-		if len(x.GroupBy) > 0 {
-			after = append(after, "group by "+strings.Join(x.GroupBy, ", "))
-		} else if x.HasAggregates() {
-			after = append(after, "aggregate all rows into one")
-		}
-		if x.Having != nil {
-			after = append(after, "filter groups: "+exprString(x.Having))
-		}
-		switch {
-		case x.OrderAgg != nil:
-			after = append(after, "sort by "+x.OrderAgg.Name()+direction(x.Desc))
-		case x.OrderBy != "":
-			after = append(after, "sort by "+x.OrderBy+direction(x.Desc))
-		}
-		if x.Distinct {
-			after = append(after, "drop duplicate rows")
-		}
-		if x.Limit >= 0 {
-			after = append(after, fmt.Sprintf("keep the first %d", x.Limit))
-		}
+		after = selectSteps(x)
 	case Update:
+		if x, err = resolveUpdate(x); err != nil {
+			return Result{}, err
+		}
 		table, where = x.Table, x.Where
 		after = append(after, "update each matching row")
 	case Delete:
+		if x.Where, err = mapColumns(x.Where, singleTable(x.Table, "")); err != nil {
+			return Result{}, err
+		}
 		table, where = x.Table, x.Where
 		after = append(after, "delete each matching row")
 	default:
@@ -454,12 +453,42 @@ func (e *Executor) explain(st Statement) (Result, error) {
 	if a.kind != noRows {
 		steps = append(steps, after...)
 	}
-	// Plain numbered lines rather than a result table, which would put
-	// every step in quotes like a TEXT value.
+	return Result{Message: numberSteps(steps)}, nil
+}
+
+// numberSteps writes EXPLAIN's steps as plain numbered lines rather than a
+// result table, which would put every step in quotes like a TEXT value.
+func numberSteps(steps []string) string {
 	for i := range steps {
 		steps[i] = fmt.Sprintf("%d. %s", i+1, steps[i])
 	}
-	return Result{Message: strings.Join(steps, "\n")}, nil
+	return strings.Join(steps, "\n")
+}
+
+// selectSteps are the EXPLAIN steps of a SELECT after its rows are found.
+func selectSteps(x Select) []string {
+	var after []string
+	if len(x.GroupBy) > 0 {
+		after = append(after, "group by "+strings.Join(x.GroupBy, ", "))
+	} else if x.HasAggregates() {
+		after = append(after, "aggregate all rows into one")
+	}
+	if x.Having != nil {
+		after = append(after, "filter groups: "+exprString(x.Having))
+	}
+	switch {
+	case x.OrderAgg != nil:
+		after = append(after, "sort by "+x.OrderAgg.Name()+direction(x.Desc))
+	case x.OrderBy != "":
+		after = append(after, "sort by "+x.OrderBy+direction(x.Desc))
+	}
+	if x.Distinct {
+		after = append(after, "drop duplicate rows")
+	}
+	if x.Limit >= 0 {
+		after = append(after, fmt.Sprintf("keep the first %d", x.Limit))
+	}
+	return after
 }
 
 // namedColumns lists the columns a statement names outside WHERE.

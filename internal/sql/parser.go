@@ -18,9 +18,11 @@ import (
 //	SHOW TABLES
 //	CREATE INDEX name ON t (col)  |  DROP INDEX name  |  SHOW INDEXES
 //	INSERT INTO t [(col, ...)] VALUES (expr, ...), ...
-//	SELECT * | item, ... FROM t [WHERE expr] [GROUP BY col, ...]
-//	       [HAVING expr] [ORDER BY col|agg [ASC|DESC]] [LIMIT n]
+//	SELECT * | item, ... FROM t [[AS] alias] [join ...] [WHERE expr]
+//	       [GROUP BY col, ...] [HAVING expr] [ORDER BY col|agg [ASC|DESC]] [LIMIT n]
+//	       join: [INNER | LEFT [OUTER]] JOIN t [[AS] alias] ON expr
 //	       item: col | agg
+//	       col:  name | table.name | alias.name
 //	       agg:  COUNT(*) COUNT(col) SUM(col) AVG(col) MIN(col) MAX(col)
 //	       (HAVING's expr may use aggs; other exprs may not)
 //	UPDATE t SET col = expr, ... [WHERE expr]
@@ -118,6 +120,20 @@ func (p *parser) expectIdent(what string) (string, error) {
 	t := p.peek()
 	if t.Kind != TokIdent {
 		return "", p.errorf("expected %s name, found %s", what, describe(t))
+	}
+	if strings.Contains(t.Text, ".") {
+		return "", p.errorf("a %s name cannot contain a dot, found %s", what, describe(t))
+	}
+	p.next()
+	return strings.ToLower(t.Text), nil
+}
+
+// columnName reads a column as a query uses it: a plain name, or one
+// qualified with its table or alias, like s.name.
+func (p *parser) columnName() (string, error) {
+	t := p.peek()
+	if t.Kind != TokIdent {
+		return "", p.errorf("expected column name, found %s", describe(t))
 	}
 	p.next()
 	return strings.ToLower(t.Text), nil
@@ -308,8 +324,18 @@ func (p *parser) selectStmt() (Statement, error) {
 		return nil, err
 	}
 	var err error
-	if st.Table, err = p.expectIdent("table"); err != nil {
+	if st.Table, st.Alias, err = p.tableRef(); err != nil {
 		return nil, err
+	}
+	for {
+		j, ok, err := p.join()
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			break
+		}
+		st.Joins = append(st.Joins, j)
 	}
 	if st.Where, err = p.optionalWhere(); err != nil {
 		return nil, err
@@ -318,7 +344,7 @@ func (p *parser) selectStmt() (Statement, error) {
 		if err := p.expectKeyword("BY"); err != nil {
 			return nil, err
 		}
-		if st.GroupBy, err = p.identList("column"); err != nil {
+		if st.GroupBy, err = p.columnList(); err != nil {
 			return nil, err
 		}
 	}
@@ -330,8 +356,14 @@ func (p *parser) selectStmt() (Statement, error) {
 			return nil, err
 		}
 	}
-	if err := checkGrouping(st); err != nil {
-		return nil, err
+	// With qualified names the same column can be written two ways (dept
+	// and s.dept), so those queries are checked once the executor has
+	// worked out which table each name belongs to.
+	plain := !st.qualified()
+	if plain {
+		if err := checkGrouping(st); err != nil {
+			return nil, err
+		}
 	}
 	if p.acceptKeyword("ORDER") {
 		if err := p.expectKeyword("BY"); err != nil {
@@ -343,7 +375,7 @@ func (p *parser) selectStmt() (Statement, error) {
 				return nil, err
 			}
 			st.OrderAgg = &agg
-		} else if st.OrderBy, err = p.expectIdent("column"); err != nil {
+		} else if st.OrderBy, err = p.columnName(); err != nil {
 			return nil, err
 		}
 		if p.acceptKeyword("DESC") {
@@ -351,8 +383,10 @@ func (p *parser) selectStmt() (Statement, error) {
 		} else {
 			p.acceptKeyword("ASC")
 		}
-		if err := checkDistinctOrder(st); err != nil {
-			return nil, err
+		if plain && !st.qualified() {
+			if err := checkDistinctOrder(st); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if p.acceptKeyword("LIMIT") {
@@ -394,7 +428,7 @@ func (p *parser) selectList(st *Select) error {
 			}
 			st.Items = append(st.Items, SelectItem{Agg: &agg})
 		} else {
-			col, err := p.expectIdent("column")
+			col, err := p.columnName()
 			if err != nil {
 				return err
 			}
@@ -421,7 +455,7 @@ func (p *parser) aggregate() (Aggregate, error) {
 			return agg, p.errorf("%s(*) is not allowed; only COUNT can take *", agg.Func)
 		}
 	} else {
-		col, err := p.expectIdent("column")
+		col, err := p.columnName()
 		if err != nil {
 			return agg, err
 		}
@@ -582,6 +616,77 @@ func (p *parser) optionalWhere() (Expr, error) {
 		return nil, nil
 	}
 	return p.expr()
+}
+
+// joinWords can't be an alias, because they are what may follow a table in
+// FROM. They are words rather than keywords (see acceptWord), so columns
+// called "left" or "on" keep working.
+var joinWords = map[string]bool{"JOIN": true, "INNER": true, "LEFT": true, "RIGHT": true, "FULL": true, "OUTER": true, "CROSS": true, "ON": true, "AS": true, "USING": true}
+
+// tableRef reads "students", "students s" or "students AS s".
+func (p *parser) tableRef() (table, alias string, err error) {
+	if table, err = p.expectIdent("table"); err != nil {
+		return "", "", err
+	}
+	if p.acceptWord("AS") {
+		alias, err = p.expectIdent("alias")
+		return table, alias, err
+	}
+	if t := p.peek(); t.Kind == TokIdent && !joinWords[strings.ToUpper(t.Text)] {
+		alias, err = p.expectIdent("alias")
+	}
+	return table, alias, err
+}
+
+// join reads one "[INNER | LEFT [OUTER]] JOIN t [alias] ON cond", if the
+// next words start one.
+func (p *parser) join() (Join, bool, error) {
+	var j Join
+	switch {
+	case p.acceptWord("JOIN"):
+	case p.acceptWord("INNER"):
+		if !p.acceptWord("JOIN") {
+			return j, false, p.errorf("expected JOIN after INNER, found %s", describe(p.peek()))
+		}
+	case p.acceptWord("LEFT"):
+		p.acceptWord("OUTER")
+		if !p.acceptWord("JOIN") {
+			return j, false, p.errorf("expected JOIN after LEFT, found %s", describe(p.peek()))
+		}
+		j.Left = true
+	case p.acceptWord("RIGHT"):
+		return j, false, p.errorf("RIGHT JOIN is not supported; swap the two tables and use LEFT JOIN")
+	case p.acceptWord("FULL"):
+		return j, false, p.errorf("FULL JOIN is not supported; use LEFT JOIN")
+	case p.acceptWord("CROSS"):
+		return j, false, p.errorf("CROSS JOIN is not supported; use JOIN with an ON condition")
+	default:
+		return j, false, nil
+	}
+	var err error
+	if j.Table, j.Alias, err = p.tableRef(); err != nil {
+		return j, false, err
+	}
+	if !p.acceptWord("ON") {
+		return j, false, p.errorf("expected ON and a condition after JOIN %s, like ON a.id = b.a_id; found %s", j.Table, describe(p.peek()))
+	}
+	j.On, err = p.expr()
+	return j, true, err
+}
+
+// columnList reads "dept, s.year" after GROUP BY.
+func (p *parser) columnList() ([]string, error) {
+	var out []string
+	for {
+		name, err := p.columnName()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+		if !p.acceptSymbol(",") {
+			return out, nil
+		}
+	}
 }
 
 func (p *parser) identList(what string) ([]string, error) {

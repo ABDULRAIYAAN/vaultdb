@@ -13,8 +13,8 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 | | |
 |---|---|
 | Code | about 11,100 lines of Go, plus 8,400 lines of tests |
-| Tests | 259 tests and 6 fuzz tests, all passing under Go's race detector |
-| Test coverage | 92.5% of the database packages (`internal/`) |
+| Tests | 269 tests and 6 fuzz tests, all passing under Go's race detector |
+| Test coverage | 93.0% of the database packages (`internal/`) |
 | Dependencies | none: only the Go standard library |
 | Key-value reads | 597 ns per lookup at 100,000 keys, 7.7x faster than SQLite, which in turn wins every SQL query test ([details](#vaultdb-vs-sqlite)) |
 | Durable writes | 161 µs per write with fsync, 1.4x faster than SQLite |
@@ -23,7 +23,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 
 ## Status
 
-**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands with no other client in between and save them as one crash-safe log record, with `WATCH` to cancel one if a key it depends on changed first, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
+**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands with no other client in between and save them as one crash-safe log record, with `WATCH` to cancel one if a key it depends on changed first, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `JOIN` and `LEFT JOIN` across any number of tables (hash joins, and key lookups when joining on a primary key or an indexed column), `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
 
 ## Quick start
 
@@ -290,7 +290,7 @@ vaultdb> SELECT name, gpa FROM students WHERE gpa > 3.5 ORDER BY gpa DESC
 (2 rows)
 ```
 
-Supported: `CREATE TABLE`, `DROP TABLE`, `SHOW TABLES`, `CREATE INDEX`, `DROP INDEX`, `SHOW INDEXES`, `INSERT` (several rows at once, optional column list), `SELECT` (columns, `*`, `DISTINCT`, aggregates, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY ... ASC|DESC`, `LIMIT`), `UPDATE ... SET ... WHERE`, `DELETE ... WHERE`, `EXPLAIN` (for `SELECT`, `UPDATE` and `DELETE`). Types: `INT`, `FLOAT`, `TEXT`, `BOOL`, plus `NULL`. Conditions: `= != <> < <= > >=`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`, `[NOT] IN (...)`, `[NOT] LIKE`, `[NOT] BETWEEN ... AND ...` and brackets.
+Supported: `CREATE TABLE`, `DROP TABLE`, `SHOW TABLES`, `CREATE INDEX`, `DROP INDEX`, `SHOW INDEXES`, `INSERT` (several rows at once, optional column list), `SELECT` (columns, `*`, `DISTINCT`, aggregates, `JOIN` and `LEFT JOIN` with table aliases, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY ... ASC|DESC`, `LIMIT`), `UPDATE ... SET ... WHERE`, `DELETE ... WHERE`, `EXPLAIN` (for `SELECT`, `UPDATE` and `DELETE`). Types: `INT`, `FLOAT`, `TEXT`, `BOOL`, plus `NULL`. Conditions: `= != <> < <= > >=`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`, `[NOT] IN (...)`, `[NOT] LIKE`, `[NOT] BETWEEN ... AND ...` and brackets.
 
 ### IN and LIKE
 
@@ -435,6 +435,58 @@ vaultdb> SELECT COUNT(*), COUNT(DISTINCT dept) FROM students
 - It works on grouped results too: `SELECT DISTINCT COUNT(*) FROM students GROUP BY dept` lists each group size once. `COUNT(*)` can't take `DISTINCT`; name a column instead.
 
 How it runs: each result row is turned into a map key (the JSON text of its values) and only rows whose key hasn't been seen are kept, so the order from `ORDER BY` is preserved. Aggregates keep a small set of the values they've already used and skip repeats.
+
+### JOIN
+
+```
+vaultdb> CREATE TABLE enrollments (id INT PRIMARY KEY, student_id INT, course TEXT, grade INT)
+OK, table enrollments created
+vaultdb> INSERT INTO enrollments VALUES (10, 1, 'databases', 95), (11, 1, 'networks', 88), (12, 3, 'databases', 91)
+OK, 3 rows inserted
+vaultdb> SELECT s.name, e.course, e.grade FROM students s JOIN enrollments e ON e.student_id = s.id ORDER BY e.grade DESC
++-----------+-------------+-------+
+| name      | course      | grade |
++-----------+-------------+-------+
+| 'Raiyaan' | 'databases' | 95    |
+| 'Sara'    | 'databases' | 91    |
+| 'Raiyaan' | 'networks'  | 88    |
++-----------+-------------+-------+
+(3 rows)
+vaultdb> SELECT name FROM students s LEFT JOIN enrollments e ON e.student_id = s.id WHERE e.id IS NULL
++-------+
+| name  |
++-------+
+| 'Ali' |
++-------+
+(1 row)
+```
+
+`JOIN` (or `INNER JOIN`) pairs up rows from two tables wherever the `ON` condition is true. `LEFT JOIN` (or `LEFT OUTER JOIN`) also keeps the rows on the left that matched nothing, with `NULL` in every column of the right table, which is how the second query finds students with no enrollment. Joins can be chained (`a JOIN b ON ... LEFT JOIN c ON ...`), and everything else in `SELECT` works on the joined rows: `WHERE`, `GROUP BY`, aggregates, `HAVING`, `ORDER BY`, `DISTINCT`, `LIMIT`.
+
+- A table can get an alias (`students s` or `students AS s`), and a column can be written `s.name` or just `name`. A short name has to belong to exactly one of the tables, so `SELECT id` with two tables that both have an `id` is an error that says to write `s.id` or `e.id`. Joining a table to itself needs aliases: `FROM students a JOIN students b ON a.dept = b.dept AND a.id < b.id`.
+- `ON` can use the tables joined so far, not ones joined later. A condition in `ON` decides what matches; the same condition in `WHERE` filters afterwards. For a `LEFT JOIN` that's a real difference: `ON e.grade > 90` keeps every student, `WHERE e.grade > 90` drops the ones without such a grade.
+- Column headings are the plain column names, unless two of them would look the same: then they keep the table, like `s.id` and `e.id` in `SELECT *`.
+- `table.column` works in one-table queries too, including `UPDATE` and `DELETE`.
+- `RIGHT JOIN`, `FULL JOIN`, `CROSS JOIN` and `USING` are not supported. A `RIGHT JOIN` is a `LEFT JOIN` with the tables swapped.
+
+How it runs ([`internal/sql/join.go`](internal/sql/join.go)): a joined row is just the columns of each table side by side, so after the join, all the single-table code (grouping, sorting, `DISTINCT`) runs unchanged on a made-up schema whose columns are called `s.id`, `s.name`, `e.course` and so on. Every name in the query is resolved to one of those full names first. Then, for each `JOIN`:
+
+1. **Push conditions down.** `WHERE` and `ON` are split at their top-level `AND`s, and a piece that uses one table only, like `e.grade >= 90`, is handed to that table's own read, where the query planner can use the primary key or an index for it. The whole condition is still checked on every joined row at the end, so this can only save work. A `WHERE` piece about the right side of a `LEFT JOIN` is the exception: it has to see the `NULL` rows the join adds, so it stays at the end.
+2. **Hash join.** If `ON` has an equality between the new table and an earlier one (`e.student_id = s.id`), the new table's rows go in a hash map by that column, and each row so far only looks up its own value, instead of being compared with every row. That's about n + m steps instead of n × m. `NULL` never equals anything, so `NULL`s are left out of the map. `INT` and `FLOAT` values that are equal land in the same bucket.
+3. **Lookup join.** If that column is the new table's primary key or has an index, and the rows so far hold at most 1,000 different values for it, the table isn't read in full at all: the values become an `IN (...)` list on the column, and the planner fetches just those rows. Joining 100 enrollments to 20,000 students reads 100 students.
+4. **Every pair.** With no equality (`ON a.start < b.end`), each pair of rows is tried.
+
+`EXPLAIN` shows which of these a query gets:
+
+```
+vaultdb> EXPLAIN SELECT s.name, e.course FROM enrollments e JOIN students s ON s.id = e.student_id WHERE e.grade >= 90
+1. full scan of enrollments as e, keeping rows where grade >= 90
+2. lookup students as s by primary key: id = e.student_id, for each different value (up to 1000)
+3. hash join on e.student_id = s.id, ON s.id = e.student_id
+4. filter joined rows: e.grade >= 90
+```
+
+A join that would make more than a million rows stops with an error instead of filling the server's memory. A randomised test runs 600 joins (two and three tables, `JOIN` and `LEFT JOIN`, `NULL`s, `INT` against `FLOAT`, conditions in `ON` and `WHERE`, with and without `OR`) twice, once with all of the above and once trying every pair and filtering at the end, and checks they return the same rows. Measured in memory (`go test ./internal/sql -run '^$' -bench Join`): joining 20,000 students to 20,000 enrollments takes about 30 ms, and joining 100 enrollments picked by a primary key range to their students takes 0.24 ms, against 12 ms when the students table was read in full.
 
 ### EXPLAIN and the query planner
 
@@ -919,6 +971,7 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 10a. Binary row format: SQL scans 3 to 5x faster, old JSON rows still readable
 - [x] 10b. A simple query planner: primary key conditions joined by `AND` become key lookups and range walks, `EXPLAIN` shows the plan
 - [x] 10c. Secondary indexes (`CREATE INDEX`), so the planner can use columns other than the primary key
+- [x] 10d. Joins: `JOIN` and `LEFT JOIN ... ON` with table aliases and `table.column` names, run as hash joins or key lookups, with single-table conditions pushed down to the planner
 - [x] 11. Expiring keys: `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL`, `PERSIST`, with deadlines saved in the log
 - [x] 11b. `SET` options: `EX`/`PX` (value and expiry in one crash-safe record), `KEEPTTL`, `NX`/`XX`
 - [x] 11c. Absolute deadlines (`SET ... EXAT`/`PXAT`, `EXPIREAT`, `PEXPIREAT`, `EXPIRETIME`, `PEXPIRETIME`) and `SET ... GET`

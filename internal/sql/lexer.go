@@ -23,7 +23,7 @@ type TokenKind int
 
 const (
 	TokEOF     TokenKind = iota // end of input
-	TokIdent                    // a name: students, age
+	TokIdent                    // a name: students, age, s.age
 	TokKeyword                  // a reserved word: SELECT, FROM, WHERE
 	TokNumber                   // 42, 3.14
 	TokString                   // 'hello'
@@ -70,8 +70,18 @@ func Lex(query string) ([]Token, error) {
 			for i < len(query) && isIdentPart(rune(query[i])) {
 				i++
 			}
+			// A qualified column name, s.name, is one token: the parser
+			// never needs the two halves apart.
+			qualified := false
+			if i+1 < len(query) && query[i] == '.' && isIdentStart(rune(query[i+1])) {
+				qualified = true
+				i++
+				for i < len(query) && isIdentPart(rune(query[i])) {
+					i++
+				}
+			}
 			word := query[start:i]
-			if up := strings.ToUpper(word); keywords[up] {
+			if up := strings.ToUpper(word); keywords[up] && !qualified {
 				toks = append(toks, Token{TokKeyword, up, start})
 			} else {
 				toks = append(toks, Token{TokIdent, word, start})
