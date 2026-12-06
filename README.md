@@ -13,8 +13,8 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 | | |
 |---|---|
 | Code | about 11,100 lines of Go, plus 8,400 lines of tests |
-| Tests | 269 tests and 6 fuzz tests, all passing under Go's race detector |
-| Test coverage | 93.0% of the database packages (`internal/`) |
+| Tests | 277 tests and 7 fuzz tests, all passing under Go's race detector |
+| Test coverage | 93.2% of the database packages (`internal/`) |
 | Dependencies | none: only the Go standard library |
 | Key-value reads | 597 ns per lookup at 100,000 keys, 7.7x faster than SQLite, which in turn wins every SQL query test ([details](#vaultdb-vs-sqlite)) |
 | Durable writes | 161 µs per write with fsync, 1.4x faster than SQLite |
@@ -23,7 +23,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 
 ## Status
 
-**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands with no other client in between and save them as one crash-safe log record, with `WATCH` to cancel one if a key it depends on changed first, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `JOIN` and `LEFT JOIN` across any number of tables (hash joins, and key lookups when joining on a primary key or an indexed column), `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
+**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `KEYS` with Redis-style glob patterns (`KEYS user:*:name`) that only walks the keys under the pattern's fixed prefix, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands with no other client in between and save them as one crash-safe log record, with `WATCH` to cancel one if a key it depends on changed first, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `JOIN` and `LEFT JOIN` across any number of tables (hash joins, and key lookups when joining on a primary key or an indexed column), `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
 
 ## Quick start
 
@@ -634,7 +634,7 @@ The decoder checks everything it reads (value count, each tag against the column
 | `DISCARD` | Throw the queued commands away and leave the transaction |
 | `WATCH <key> [key ...]` | Watch keys for the next `EXEC`: if any of them is written to, by any client, or runs out of time before `EXEC`, nothing in the transaction runs and `EXEC` replies `(nil)`. Not allowed inside `MULTI`. `EXEC` and `DISCARD` stop watching either way |
 | `UNWATCH` | Stop watching keys |
-| `KEYS` | List every key, sorted |
+| `KEYS [pattern]` | List every key, sorted, or only those matching a glob pattern: `*` any run of characters, `?` one character, `[abc]` / `[a-z]` one of a set, `[^a-z]` one not in it, `\*` a literal star. A broken pattern (an unclosed `[`, a backwards range like `[z-a]`) is an error, not an empty list. See [How KEYS patterns work](#how-keys-patterns-work) |
 | `SCAN <from> <to> [limit]` | Keys from `<from>` up to (not including) `<to>`, sorted. `""` means no start or no end |
 | `PREFIX <prefix> [limit]` | Keys starting with `<prefix>`, sorted |
 | `COUNT` | Number of keys |
@@ -663,6 +663,7 @@ vaultdb/
   internal/parser/    turns a line of text into a command
   internal/engine/    runs commands, returns replies; a session per client holds its MULTI queue and watched keys
   internal/store/     the data: B-tree in memory, write-ahead rule, compaction, transactions
+  internal/glob/      glob patterns for KEYS: compile once, match in at most len(key) * len(pattern) steps
   internal/btree/     sorted in-memory index: insert with splits, delete with borrow/merge, range walks
   internal/sql/       SQL lexer, recursive descent parser, AST, executor, binary row format, result tables
   internal/vector/    vectors, cosine/L2 distance, flat index, HNSW index, collections
@@ -797,6 +798,26 @@ vaultdb> SETRANGE slots 3 x
 vaultdb> GET slots
 "\x00\x00\x00x"
 ```
+
+### How KEYS patterns work
+
+```
+vaultdb> MSET user:1:name ali user:1:age 20 user:2:name sara order:7 x
+OK
+vaultdb> KEYS user:*:name
+1) "user:1:name"
+2) "user:2:name"
+vaultdb> KEYS user:[^1]:*
+1) "user:2:name"
+vaultdb> KEYS user:[z-a]
+(error) bad pattern "user:[z-a]": range z-a is backwards, write a-z
+```
+
+The pattern is compiled once into a list of tokens (a character, `?`, `*`, or a `[...]` set of ranges), with escapes already resolved, and then checked against each key with the same two-pointer matcher `LIKE` uses: on a mismatch, jump back to the last `*` and let it take one more character. Only the last `*` ever needs revisiting, so `*a*a*a*a*b` against a long key takes at most len(key) × len(pattern) steps instead of exponential time. `?` and sets work on characters, so `?` matches a whole `é`; plain characters are compared as bytes, so a key that isn't valid UTF-8 still matches itself.
+
+The part of the pattern before its first wildcard is a fixed prefix (`user:` for `user:*:name`). Every key that can match starts with it, and in a B-tree those keys sit next to each other, so `KEYS` starts the walk at the prefix and stops at the first key without it, like `PREFIX` does. A pattern with no wildcards at all is a single lookup. Only a pattern that starts with a wildcard reads every key. On 100,003 keys, 3 of them under `user:`, `KEYS user:*` takes about 0.4 µs and `KEYS *user:*` about 11 ms (`go test ./internal/store -run '^$' -bench KeysMatching`). Like Redis, `KEYS` holds a read lock for the whole walk, so on a big database prefer a pattern with a prefix, or `SCAN` and `PREFIX` with a limit.
+
+A fuzz test checks the matcher against Go's `regexp` on random keys and patterns, and a randomised test checks the prefix walk against filtering every key on 2,000 patterns, with expired keys mixed in.
 
 ### How the multi-key commands work
 
@@ -987,6 +1008,7 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 14d. `COPY`: duplicate a key and its expiry in one record, with `REPLACE` to overwrite
 - [x] 15. Transactions: `MULTI`, `EXEC`, `DISCARD`, run with no other client in between and saved as one `BATCH` record
 - [x] 15b. `WATCH` and `UNWATCH`: a transaction is skipped if a key it read has changed since
+- [x] 16. `KEYS` with glob patterns (`*`, `?`, `[a-z]`, `[^a-z]`, `\` escapes), walking only the keys under the pattern's literal prefix
 
 ## Author
 

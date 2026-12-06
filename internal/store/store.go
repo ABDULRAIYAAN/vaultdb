@@ -28,6 +28,7 @@ import (
 
 	"github.com/ABDULRAIYAAN/vaultdb/internal/aol"
 	"github.com/ABDULRAIYAAN/vaultdb/internal/btree"
+	"github.com/ABDULRAIYAAN/vaultdb/internal/glob"
 )
 
 // ErrNotFound is returned when a key does not exist.
@@ -403,6 +404,35 @@ func (s *Store) Keys() []string {
 	now := s.nowMs()
 	s.data.Ascend("", "", func(k, _ string) bool {
 		if !s.expired(k, now) {
+			keys = append(keys, k)
+		}
+		return true
+	})
+	return keys
+}
+
+// KeysMatching returns every key that matches p, in sorted order. Only the
+// run of keys starting with the pattern's literal prefix is walked, so
+// "user:*" reads the user: keys and nothing else, and a pattern with no
+// wildcards is a single lookup. A pattern that starts with a wildcard has
+// no prefix and checks every key.
+func (s *Store) KeysMatching(p *glob.Pattern) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := s.nowMs()
+	if p.Exact() {
+		if _, ok := s.data.Get(p.Prefix()); ok && !s.expired(p.Prefix(), now) {
+			return []string{p.Prefix()}
+		}
+		return nil
+	}
+	var keys []string
+	prefix := p.Prefix()
+	s.data.Ascend(prefix, "", func(k, _ string) bool {
+		if !strings.HasPrefix(k, prefix) {
+			return false
+		}
+		if p.Match(k) && !s.expired(k, now) {
 			keys = append(keys, k)
 		}
 		return true

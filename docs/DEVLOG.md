@@ -533,3 +533,31 @@ Numbers, in memory: 20,000 students joined to 20,000 enrollments in about 30 ms.
 README numbers: 269 tests and 6 fuzz tests, 93.0% coverage.
 
 Next: the playground's WebAssembly file still needs a rebuild so `MULTI`, `WATCH` and now `JOIN` work there.
+
+## 2026-12-06: KEYS with glob patterns
+
+`KEYS` could only list every key. Once a database has users, sessions, carts and SQL tables in it, that's a wall of text, and `PREFIX` only helps when the part you know is at the start. Today `KEYS` takes an optional pattern, like in Redis:
+
+```
+KEYS user:*:name      every user's name, whatever the id
+KEYS session:??       sessions with a two-character id
+KEYS order:[0-9]*     orders whose id starts with a digit
+KEYS user:[^1]:*      every user except user 1
+KEYS a\*b             the key a*b itself
+```
+
+Why: it's one of the first commands anyone reaches for when poking around a key-value store, and it's the natural way to look at keys named in parts (`user:42:name`), which is how VaultDB's own SQL and vector keys are laid out too.
+
+How it works (`internal/glob/glob.go`, `Store.KeysMatching`):
+
+- `Compile` turns the pattern into tokens once: a literal character, `?`, `*` (runs of stars merged into one), or a set of ranges for `[...]`. Escapes are resolved here, so the matcher never sees a backslash. Inside a set, `^` or `!` first negates it, a `]` right at the start is a literal `]`, a `-` first or last is a literal `-`.
+- Broken patterns are errors instead of guesses: an unclosed `[`, a trailing `\`, a backwards range like `[z-a]`. Redis quietly matches nothing for some of these, which looks exactly like "no such keys".
+- `Match` is the same two-pointer matcher as `LIKE`: remember the last `*`, and on a mismatch go back and let it take one more character. That keeps it at len(key) × len(pattern) steps even for `*a*a*a*a*b`. `?` and sets work on characters, so `?` takes a whole `é`; literals compare bytes, so a key with broken UTF-8 still matches itself.
+- The literal text before the first wildcard is the pattern's prefix. All keys that could match start with it and sit together in the B-tree, so `KeysMatching` starts there and stops at the first key without it, the same walk `PREFIX` does. A pattern with no wildcards is one lookup. On 100,003 keys, `KEYS user:*` for 3 keys takes about 0.4 µs, against 11 ms for `KEYS *user:*`, which has no prefix and has to check everything.
+- Expired keys are skipped as usual, and plain `KEYS` with no pattern is unchanged. It works inside `MULTI` too, since `KEYS` was already allowed there.
+
+Tests: a table of patterns with keys that should and shouldn't match (sets, negation, ranges, `]` and `-` inside sets, escapes, `é`, merged stars, an empty pattern); keys with broken UTF-8; prefix and exact detection; every kind of bad pattern; a `*a` × 30 pattern against 5,000 a's to make sure there's no exponential blow-up; a fuzz test comparing `Match` with a Go `regexp` built from the same tokens (1.6 million runs locally); a store test with an expired-but-not-freed key; a randomised test of 2,000 patterns over 2,000 random keys comparing the prefix walk with filtering every key; and engine tests for the replies, the errors and `KEYS` inside `EXEC`. I broke it seven ways on purpose (ignoring `^`, letting the prefix run past a wildcard, only remembering the first `*`, allowing backwards ranges, letting `]` close an empty set, and dropping the expiry check on both the walk and the exact lookup), and each one fails a test.
+
+README numbers: 277 tests and 7 fuzz tests, 93.2% coverage.
+
+Next: the playground's WebAssembly file still needs a rebuild so `MULTI`, `WATCH`, `JOIN` and now `KEYS` patterns work there.

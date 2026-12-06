@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ABDULRAIYAAN/vaultdb/internal/glob"
 	"github.com/ABDULRAIYAAN/vaultdb/internal/parser"
 	"github.com/ABDULRAIYAAN/vaultdb/internal/sql"
 	"github.com/ABDULRAIYAAN/vaultdb/internal/store"
@@ -54,7 +55,9 @@ const HelpText = `Commands:
   TTL <key>  |  PTTL <key>   time left in seconds / ms (-1: no expiry, -2: no key)
   EXPIRETIME <key>  |  PEXPIRETIME <key>   when it expires, as Unix seconds / ms
   PERSIST <key>              remove the expiry, keep the key
-  KEYS                list every key, sorted
+  KEYS [pattern]      list every key, sorted, or the ones matching a pattern:
+                      * any run, ? one character, [a-z] one of a set,
+                      [^a-z] one not in it, \* a literal star
   SCAN <from> <to> [limit]   keys from <from> up to (not incl.) <to>;
                              use "" for no start or no end
   PREFIX <prefix> [limit]    keys starting with <prefix>
@@ -514,10 +517,19 @@ func (e *Engine) Execute(cmd parser.Command) string {
 		return boolInt(ok)
 
 	case "KEYS":
-		if len(cmd.Args) != 0 {
-			return usage("KEYS")
+		if len(cmd.Args) > 1 {
+			return usage("KEYS [pattern]")
 		}
-		keys := e.store.Keys()
+		var keys []string
+		if len(cmd.Args) == 0 {
+			keys = e.store.Keys()
+		} else {
+			p, err := glob.Compile(cmd.Args[0])
+			if err != nil {
+				return "(error) " + err.Error()
+			}
+			keys = e.store.KeysMatching(p)
+		}
 		if len(keys) == 0 {
 			return "(empty)"
 		}

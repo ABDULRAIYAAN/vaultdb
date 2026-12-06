@@ -812,3 +812,44 @@ func TestMultiKeyDelAndExists(t *testing.T) {
 		}
 	}
 }
+
+func TestKeysPattern(t *testing.T) {
+	e := New(store.New())
+	for _, line := range []string{
+		`MSET user:1:name ali user:1:age 20 user:2:name sara order:7 x "a*b" y`,
+		`CREATE TABLE t (id INT PRIMARY KEY)`,
+	} {
+		if got := e.ExecuteLine(line); strings.HasPrefix(got, "(error)") {
+			t.Fatalf("%s: %s", line, got)
+		}
+	}
+	steps := []struct{ in, want string }{
+		{`KEYS user:*:name`, "1) \"user:1:name\"\n2) \"user:2:name\""},
+		{`KEYS user:?:age`, `1) "user:1:age"`},
+		{`KEYS [ou]*[0-9]`, `1) "order:7"`},
+		{`KEYS user:[^1]:*`, `1) "user:2:name"`},
+		{`KEYS a\*b`, `1) "a*b"`},
+		{`KEYS "a\\*b"`, `1) "a*b"`},
+		{`KEYS order:7`, `1) "order:7"`},
+		{`KEYS missing*`, `(empty)`},
+		{`KEYS sql:*`, `1) "sql:schema:t"`},
+		{`KEYS user:[z-a]`, `(error) bad pattern "user:[z-a]": range z-a is backwards, write a-z`},
+		{`KEYS user:[1`, `(error) bad pattern "user:[1": [ is never closed with ]`},
+		{`KEYS user:\`, `(error) bad pattern "user:\\": it ends with a lone \`},
+		{`KEYS a b`, `(error) usage: KEYS [pattern]`},
+	}
+	for _, s := range steps {
+		if got := run(t, e, s.in); got != s.want {
+			t.Errorf("%s\n got: %s\nwant: %s", s.in, got, s.want)
+		}
+	}
+	// A transaction sees KEYS with a pattern too.
+	s := e.NewSession()
+	for _, line := range []string{`MULTI`, `SET user:3:name omar`, `KEYS user:*:name`} {
+		s.ExecuteLine(line)
+	}
+	want := "1) OK\n2) 1) \"user:1:name\"\n   2) \"user:2:name\"\n   3) \"user:3:name\""
+	if got := s.ExecuteLine(`EXEC`); got != want {
+		t.Errorf("EXEC\n got: %s\nwant: %s", got, want)
+	}
+}
