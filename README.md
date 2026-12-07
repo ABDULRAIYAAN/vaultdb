@@ -13,7 +13,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 | | |
 |---|---|
 | Code | about 11,100 lines of Go, plus 8,400 lines of tests |
-| Tests | 277 tests and 7 fuzz tests, all passing under Go's race detector |
+| Tests | 280 tests and 7 fuzz tests, all passing under Go's race detector |
 | Test coverage | 93.2% of the database packages (`internal/`) |
 | Dependencies | none: only the Go standard library |
 | Key-value reads | 597 ns per lookup at 100,000 keys, 7.7x faster than SQLite, which in turn wins every SQL query test ([details](#vaultdb-vs-sqlite)) |
@@ -210,6 +210,8 @@ npm run build    # bundle everything into web/dist
 ```
 
 The built site in `web/dist` is committed, so it only changes when someone runs those two commands. Rebuild it after adding engine commands, or the live playground (and its docs assistant, which searches the README and code baked into the binary) won't know about them.
+
+The example buttons in the playground's terminal live in `web/src/examples.json`. `go test ./web` runs every example against the real engine, alone and all in a row in one database (the way a visitor clicks through them), and fails if a command replies with an error, if an example leaves a transaction open, or if `web/dist` doesn't have the current examples yet because the build wasn't re-run.
 
 To try it locally, run `go run ./cmd/vaultdb-web` (or double-click `web.bat` on Windows) and open http://localhost:8080. That server can also run the older server-side playground and a docs assistant backed by a real AI model; [`deploy/DEPLOY.md`](deploy/DEPLOY.md) shows how to put it on your own Linux server.
 
@@ -988,6 +990,7 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 8b. Engine compiled to WebAssembly, site hosted on Vercel
 - [x] 8c. v1.0 release: SQLite comparison, client tests, race-checked CI, three-valued `AND`/`OR`
 - [x] 8d. Playground rebuilt with everything since v1.0 (expiring keys, counters, string and multi-key commands, indexes, `EXPLAIN`), plus two new examples
+- [x] 8e. Playground rebuilt again with transactions, `WATCH`, joins and `KEYS` patterns, two new examples, and every example checked against the engine by `go test`
 - [ ] 9. Custom domain for the playground
 - [x] 10a. Binary row format: SQL scans 3 to 5x faster, old JSON rows still readable
 - [x] 10b. A simple query planner: primary key conditions joined by `AND` become key lookups and range walks, `EXPLAIN` shows the plan

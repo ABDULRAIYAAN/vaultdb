@@ -2,6 +2,9 @@ import "./style.css";
 import { animate } from "motion";
 import { createTreeViz } from "./btree-viz.js";
 import { createHnswViz } from "./hnsw-viz.js";
+// The example buttons. They live in a JSON file so web/examples_test.go can
+// run every one against the real engine and fail if a command stops working.
+import examples from "./examples.json";
 import "./wasm_exec.js";
 
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -139,58 +142,6 @@ $("terminal").addEventListener("click", (e) => {
   if (!window.getSelection().toString() && e.target.tagName !== "A") input.focus();
 });
 
-const examples = [
-  {
-    title: "Keys and ranges",
-    hint: "SET, GET, PREFIX on the B-tree",
-    cmds: ["SET user:1 Raiyaan", "SET user:2 Ali", "SET user:10 Sara", "SET order:1 pizza", "GET user:1", "PREFIX user:"],
-  },
-  {
-    title: "SQL table",
-    hint: "CREATE, INSERT, SELECT with WHERE",
-    cmds: [
-      "CREATE TABLE students (id INT PRIMARY KEY, name TEXT, gpa FLOAT)",
-      "INSERT INTO students VALUES (1, 'Raiyaan', 3.9), (2, 'Ali', 3.2), (3, 'Sara', 3.6)",
-      "SELECT name, gpa FROM students WHERE gpa > 3.5 ORDER BY gpa DESC",
-      "PREFIX sql:row:students:",
-    ],
-  },
-  {
-    title: "Vector search",
-    hint: "find the closest meaning with HNSW",
-    cmds: [
-      "VCREATE notes 3",
-      'VADD notes car "[1, 0, 0]" "The car broke down"',
-      'VADD notes vehicle "[0.9, 0.1, 0]" "My vehicle stopped working"',
-      'VADD notes cake "[0, 0, 1]" "I love chocolate cake"',
-      'VSEARCH notes "[1, 0.05, 0]" 2',
-    ],
-  },
-  {
-    title: "Expiry and counters",
-    hint: "SET ... EX, TTL, INCR, MSET in one step",
-    cmds: [
-      "SET session:raiyaan token123 EX 60",
-      "TTL session:raiyaan",
-      "INCR visits",
-      "INCRBY visits 10",
-      "MSET city Singapore lang Go",
-      "MGET city lang visits",
-    ],
-  },
-  {
-    title: "Index and EXPLAIN",
-    hint: "a full scan becomes an index range walk",
-    cmds: [
-      "CREATE TABLE books (id INT PRIMARY KEY, title TEXT, year INT)",
-      "INSERT INTO books VALUES (1, 'Dune', 1965), (2, 'Neuromancer', 1984), (3, 'Snow Crash', 1992), (4, 'Hyperion', 1989)",
-      "EXPLAIN SELECT title FROM books WHERE year BETWEEN 1980 AND 1990",
-      "CREATE INDEX by_year ON books (year)",
-      "EXPLAIN SELECT title FROM books WHERE year BETWEEN 1980 AND 1990",
-      "SELECT title, year FROM books WHERE year BETWEEN 1980 AND 1990 ORDER BY year",
-    ],
-  },
-];
 for (const ex of examples) {
   const b = document.createElement("button");
   b.type = "button";

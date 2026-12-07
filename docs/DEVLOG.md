@@ -561,3 +561,25 @@ Tests: a table of patterns with keys that should and shouldn't match (sets, nega
 README numbers: 277 tests and 7 fuzz tests, 93.2% coverage.
 
 Next: the playground's WebAssembly file still needs a rebuild so `MULTI`, `WATCH`, `JOIN` and now `KEYS` patterns work there.
+
+## 2026-12-07: Playground catches up, and its examples are tested
+
+Three devlog entries in a row ended with "the playground's WebAssembly file still needs a rebuild". The live site was still running the engine from December 3rd, so typing `MULTI`, `WATCH`, a `JOIN` or `KEYS user:*` into it gave an error, and the docs assistant (which searches the README and code baked into the binary) had never heard of any of them. Today I rebuilt it, and made sure the examples can't quietly rot again.
+
+What changed:
+
+- Rebuilt `web/dist` from today's code: the engine is now 6.2 MB (1.7 MB gzipped). `wasm_exec.js` didn't change since the Go version is the same.
+- Two new example buttons. **Transactions** moves 30 from one balance to another inside `MULTI`/`EXEC`, then `WATCH`es a key, changes it, and shows the next `EXEC` replying `(nil)` because the key changed under it. That works in a single tab because a session's own write after `WATCH` also counts as a change, same as Redis. **Joins** makes two small tables and runs a `JOIN`, a `LEFT JOIN` with `COUNT` per team (the empty team shows 0), the "teams with no players" `IS NULL` trick, and `EXPLAIN` showing the key-lookup join. The first example also ends with `KEYS user:?` now, which picks `user:1` and `user:2` but not `user:10`.
+- The examples moved out of `main.js` into `web/src/examples.json`, which esbuild bundles straight in.
+
+Why the JSON file: so Go can read the examples too. `web/examples_test.go` has three tests:
+
+- every example runs on a fresh engine session (the same kind the WebAssembly build uses) without any reply containing `(error)`, including errors inside an `EXEC` reply, and without leaving the session stuck in `MULTI`;
+- all examples run one after another in one database, the way a visitor clicks down the list, so two examples can't both `CREATE TABLE students`;
+- the bundled `app-*.js` in `web/dist` contains every example's title and commands, so adding an example without running `npm run build` fails `go test` instead of silently never reaching the page. esbuild picks whichever quote needs no escaping, so the check accepts a command as-is or with its `"` and `\` escaped.
+
+I broke it on purpose (a backwards `[z-a]` range in `KEYS`, and an example with its last `EXEC` removed) and all three tests caught it. I also loaded the new `.wasm` in Node and ran every example through the real browser build with zero errors, and opened the page in Chromium to check the seven buttons and the console.
+
+README numbers: 280 tests and 7 fuzz tests, 93.2% coverage (the new tests are outside `internal/`).
+
+Next: back to the engine. SQL statements inside `MULTI` would be a good one.
