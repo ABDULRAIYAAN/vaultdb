@@ -610,3 +610,21 @@ Tests: store tests for rolling back values, deadlines, deletes, a taken-apart ba
 README numbers: 290 tests and 7 fuzz tests, 93.2% coverage.
 
 Next: the playground's WebAssembly build needs a rebuild again so SQL in `MULTI` works there, and plain single SQL statements could use the same savepoint idea, since a multi-row `UPDATE` outside a transaction still writes its rows one record at a time.
+
+## 2026-12-10: Every SQL write is all or nothing
+
+The last entry ended with this one: a multi-row `UPDATE` outside a transaction still wrote its rows one record at a time. That was worse than it sounds. An `INSERT` of two rows into a table with an index, where the second row was over the 64 MB limit, failed with an error but left the first row, its index entry, an index entry for the second row pointing at a row that doesn't exist, and a used row id. A crash in the middle of a big `UPDATE` would do the same on disk. Each statement already looked atomic to other clients (the executor's mutex), but not to a failure.
+
+The building blocks were all there from the `MULTI` work, so the fix is small:
+
+- **Writing statements run inside `store.Atomically`.** `Executor.Exec` checks whether the store supports it and whether the statement writes (`INSERT`, `UPDATE`, `DELETE`, `CREATE`/`DROP TABLE`, `CREATE`/`DROP INDEX`). If so, it takes a savepoint, runs the statement on an executor over the transaction's store, and rolls back to the savepoint if the statement returns an error. On success the whole statement goes to the log as one `BATCH` record. `SELECT`, `EXPLAIN` and `SHOW` skip this, so reads never take the write lock.
+- **Nested `Atomically` joins the outer transaction.** Inside `MULTI`, SQL already runs on the transaction's store, and now the statement calls `Atomically` again. Before today that would have quietly replaced the outer transaction's bookkeeping with a new one, and the outer group could no longer commit or roll back properly. Now `Atomically` on a tx store just runs the function on the same tx and returns, so the statement's savepoint still undoes it alone, and its changes commit with the rest of the group.
+- **One honest limit.** A statement's changes have to fit in one record, so a single statement that writes more than 64 MB in total is now refused as a whole (with "the statement could not be saved and nothing was changed") instead of being half saved. Splitting it into smaller statements works.
+
+Tests: three store tests (nested `Atomically` gets the same tx and works with savepoints around it, it's undone with the outer group on a panic, and it panics after the transaction ended like every other tx method) and three SQL tests on a real log file: eight writing statements (50-row insert, index build, updates and deletes that move index entries, a table drop) leave exactly eight log records after a restart; the oversized two-row `INSERT` leaves no keys behind and the row id starts at 1 again, before and after a restart; and a statement over 64 MB in total is refused with nothing in memory or the log. I ran the SQL tests against the old executor to make sure they catch it: 164 log records instead of 8, a leftover row and a dangling index entry, and a 66 MB statement accepted.
+
+Speed: in memory an `INSERT` costs about 3 to 6% more (the undo list). On a synced disk it's a lot faster, because a statement is one log write instead of one per key: 1,000 `INSERT`s into a table with two indexes went from 325 ms to 107 ms.
+
+README numbers: 296 tests and 7 fuzz tests, 93.0% coverage.
+
+Next: the playground's WebAssembly build still needs a rebuild to pick up SQL in `MULTI` and today's change.

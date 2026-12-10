@@ -109,7 +109,25 @@ func (s *schema) pk() int {
 	return -1
 }
 
+// atomicStore is a Store that can run a group of changes as one unit, the
+// way *store.Store does with Atomically.
+type atomicStore interface {
+	Atomically(fn func(tx *store.Store)) error
+}
+
 // Exec parses and runs one SQL statement.
+//
+// A statement that writes is all or nothing. An UPDATE of 500 rows, an
+// INSERT with an index, or a DROP TABLE each change many keys, and if the
+// statement fails part way (a value over the size limit on row 300, a full
+// disk) or the process dies half way through, none of those changes may be
+// left behind. So on a store that supports it, a writing statement runs
+// inside store.Atomically: its changes are staged, a failure rolls them
+// back to a savepoint taken at the start, and a success reaches the log as
+// a single BATCH record, which a crash keeps whole or not at all. Inside
+// MULTI the statement joins the transaction already running, so it is
+// still undone on its own if it fails, and saved with the rest of the
+// group if it doesn't.
 func (e *Executor) Exec(query string) (Result, error) {
 	st, err := Parse(query)
 	if err != nil {
@@ -117,6 +135,45 @@ func (e *Executor) Exec(query string) (Result, error) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if a, ok := e.st.(atomicStore); ok && writes(st) {
+		return e.runAtomically(a, st)
+	}
+	return e.run(st)
+}
+
+// writes reports whether st can change the store. Reads (SELECT, EXPLAIN,
+// SHOW) skip the transaction, so they don't hold the store's write lock.
+func writes(st Statement) bool {
+	switch st.(type) {
+	case CreateTable, DropTable, CreateIndex, DropIndex, Insert, Update, Delete:
+		return true
+	}
+	return false
+}
+
+// runAtomically runs a writing statement as one store transaction. If the
+// statement fails, everything it changed is rolled back and its own error
+// is returned. If it succeeds but the log write at the end fails (the
+// statement's changes add up to more than one record can hold, or the
+// disk is full), the store has already undone it, and that error is
+// returned instead.
+func (e *Executor) runAtomically(a atomicStore, st Statement) (res Result, err error) {
+	txErr := a.Atomically(func(tx *store.Store) {
+		sp := tx.Savepoint()
+		te := &Executor{st: tx, noJoinShortcuts: e.noJoinShortcuts}
+		if res, err = te.run(st); err != nil {
+			tx.RollbackTo(sp)
+		}
+	})
+	if err == nil && txErr != nil {
+		return Result{}, fmt.Errorf("the statement could not be saved and nothing was changed: %w", txErr)
+	}
+	return res, err
+}
+
+// run carries out one parsed statement. e.mu must be held.
+func (e *Executor) run(st Statement) (Result, error) {
+	var err error
 	switch s := st.(type) {
 	case CreateTable:
 		return e.create(s)

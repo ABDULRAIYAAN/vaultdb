@@ -90,7 +90,19 @@ func (l txLock) RUnlock() {}
 // Redis's EXEC works too. The error Atomically returns is about the group
 // as a whole: if it isn't nil, the log write at the end failed and nothing
 // fn did was kept, in memory or on disk.
+//
+// Called on a tx Store, Atomically joins the transaction that is already
+// running: fn gets the same tx, its changes are kept or undone with the
+// rest of that group, and it returns nil. That lets code that wants to be
+// atomic on its own (a SQL statement) run unchanged inside MULTI. Starting
+// a second transaction there instead would take over the first one's
+// bookkeeping and leave it unable to commit or roll back.
 func (s *Store) Atomically(fn func(tx *Store)) (err error) {
+	if l, ok := s.mu.(txLock); ok {
+		l.check()
+		fn(s)
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
