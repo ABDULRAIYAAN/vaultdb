@@ -65,7 +65,7 @@ const HelpText = `Commands:
   CLEAR               delete everything
   INFO                storage stats: keys, log size, garbage
   COMPACT             rewrite the log with only current data
-  MULTI               start a transaction: commands are queued, not run
+  MULTI               start a transaction: commands (SQL too) are queued, not run
   EXEC                run the queued commands as one all-or-nothing step
   DISCARD             throw the queued commands away
   WATCH <key> ...     make the next EXEC do nothing if one of these keys changes

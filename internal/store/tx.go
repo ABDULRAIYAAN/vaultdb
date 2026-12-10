@@ -168,7 +168,13 @@ func (s *Store) stageLocked(r aol.Record) error {
 
 // rollbackLocked puts memory back the way it was before t started.
 func (s *Store) rollbackLocked(t *txState) {
-	for i := len(t.undo) - 1; i >= 0; i-- {
+	s.undoLocked(t, 0)
+}
+
+// undoLocked puts memory back the way it was when t had n undo entries,
+// newest change first, and forgets the entries it used.
+func (s *Store) undoLocked(t *txState, n int) {
+	for i := len(t.undo) - 1; i >= n; i-- {
 		u := t.undo[i]
 		if u.cleared {
 			s.data, s.expires, s.liveBytes = u.data, u.expires, u.liveBytes
@@ -183,7 +189,7 @@ func (s *Store) rollbackLocked(t *txState) {
 			}
 		}
 	}
-	t.undo = nil
+	t.undo = t.undo[:n]
 }
 
 // commitLocked writes a transaction's records to the log as one record.
@@ -200,4 +206,55 @@ func (s *Store) commitLocked(recs []aol.Record) error {
 		return err
 	}
 	return s.log.Append(aol.Record{Op: aol.OpBatch, Value: v})
+}
+
+// Savepoints
+//
+// A command inside a transaction that fails on its own leaves the rest of
+// the group running. That's fine for key-value commands, which either make
+// their one change or none. A SQL statement can make many (an INSERT writes
+// a row and its index entries for every row it adds), and if one of those
+// fails part way, the statement must not leave the others behind. Savepoint
+// marks where the group is, and RollbackTo puts memory back to that mark
+// and drops the records staged since, so the statement leaves no trace and
+// the commands before and after it are kept.
+
+// Savepoint is a point inside a running transaction to roll back to.
+type Savepoint struct {
+	tx   *txState
+	undo int
+	recs int
+}
+
+// ErrNotInTx is the panic value when Savepoint is called on a Store that
+// isn't the tx Store of a running transaction.
+var ErrNotInTx = errors.New("store: savepoint outside a transaction")
+
+// Savepoint marks the current point of the transaction s belongs to. Call
+// it only on the tx Store that Atomically hands to fn.
+func (s *Store) Savepoint() Savepoint {
+	l, ok := s.mu.(txLock)
+	if !ok {
+		panic(ErrNotInTx)
+	}
+	l.check()
+	return Savepoint{tx: l.tx, undo: len(l.tx.undo), recs: len(l.tx.recs)}
+}
+
+// RollbackTo undoes every change made since sp, in memory, and drops their
+// records so they never reach the log. Changes before sp are kept. Rolling
+// back to the same savepoint again, or to an earlier one afterwards, works;
+// a savepoint from another transaction panics.
+func (s *Store) RollbackTo(sp Savepoint) {
+	l, ok := s.mu.(txLock)
+	if !ok || l.tx != sp.tx {
+		panic(ErrNotInTx)
+	}
+	l.check()
+	t := l.tx
+	if sp.undo > len(t.undo) || sp.recs > len(t.recs) {
+		return // already rolled back past this point
+	}
+	s.undoLocked(t, sp.undo)
+	t.recs = t.recs[:sp.recs]
 }

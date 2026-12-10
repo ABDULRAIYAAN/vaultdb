@@ -583,3 +583,30 @@ I broke it on purpose (a backwards `[z-a]` range in `KEYS`, and an example with 
 README numbers: 280 tests and 7 fuzz tests, 93.2% coverage (the new tests are outside `internal/`).
 
 Next: back to the engine. SQL statements inside `MULTI` would be a good one.
+
+## 2026-12-10: SQL inside MULTI
+
+Last entry ended with "SQL statements inside `MULTI` would be a good one", so that's today. Until now, typing a `SELECT` or `INSERT` after `MULTI` was refused with "SQL can't be used inside MULTI", which was a strange gap: the most natural thing to want in one transaction is "insert the order, lower the stock, bump a counter", and two of those three are SQL.
+
+```
+MULTI
+INSERT INTO orders VALUES (7, 'pen', 2)
+UPDATE stock SET qty = 8 WHERE item = 'pen'
+INCR orders:count
+EXEC
+```
+
+The old comment said SQL keeps state outside the store that a transaction couldn't undo. When I went to check, that wasn't true any more: the executor reads the schema from `sql:schema:<table>` on every statement and keeps nothing in memory except its mutex. Tables are just keys, so `Store.Atomically` already covers them. Vector commands really do keep state outside (the HNSW graph), so they stay refused.
+
+What I built:
+
+- **Queuing.** The session's queue now holds either a parsed key-value command or a SQL line. A SQL line is parsed when it's queued, so a typo spoils the whole transaction like an unknown command does. Whether the table exists is checked when it runs, because an earlier statement in the same group might create it.
+- **Running.** `EXEC` builds a SQL executor over the transaction's store, the same trick the key-value commands already used, so later statements see earlier writes and the whole group goes to the log as one `BATCH` record.
+- **Savepoints** (`Store.Savepoint` and `Store.RollbackTo` in `internal/store/tx.go`). A key-value command makes one change or none, but an `INSERT` of ten rows writes ten rows plus their index entries. If row 7 fails, rows 1 to 6 must not stay behind. A savepoint is just two numbers, the length of the transaction's undo list and of its staged records. `RollbackTo` replays the undo entries back to that point and cuts the staged records, so the failed statement never reaches memory or the log, and the commands around it are kept. The full-transaction rollback now uses the same code with the mark at zero.
+- **The lock.** This was the subtle one. The SQL executor has a mutex so two `INSERT`s can't both see a primary key as free and both write it. A transaction holds the store's lock but not that one, so it could land right between another client's "is key 5 free?" check and its write, and both would report success. `EXEC` now takes the executor's lock (via a new `Executor.Exclusive`) before the store's, only when the queue has SQL in it. Same order as a normal statement, so no deadlock.
+
+Tests: store tests for rolling back values, deadlines, deletes, a taken-apart batch and a `CLEAR`, nested savepoints, rolling back twice, misuse outside a transaction, and that the log after a reopen holds only what was kept. Engine tests for mixed SQL and key-value groups (including `SELECT` and `EXPLAIN` replies inside `EXEC`), run-time errors in their slots, persistence of `CREATE TABLE` + `CREATE INDEX` + rows across a restart, `WATCH` aborting a SQL group, and an `INSERT` with a value over the 64 MB record limit as its second row, which must leave no first row, no index entry and no used row id, before and after a restart. The last one is a race: 8 clients insert the same 5,000 primary keys, half of them inside `MULTI`, and every key must be inserted exactly once. I broke it on purpose twice: without the savepoint rollback the 64 MB test fails, and without the executor lock the race test failed 10 runs out of 10 (with 200 keys it only caught it 2 times in 3, which is why it uses 5,000; it still runs in 0.3 s).
+
+README numbers: 290 tests and 7 fuzz tests, 93.2% coverage.
+
+Next: the playground's WebAssembly build needs a rebuild again so SQL in `MULTI` works there, and plain single SQL statements could use the same savepoint idea, since a multi-row `UPDATE` outside a transaction still writes its rows one record at a time.

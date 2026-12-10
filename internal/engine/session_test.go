@@ -81,7 +81,7 @@ func TestRefusedCommandAbortsExec(t *testing.T) {
 	for _, bad := range []step{
 		{`FLY away`, `(error) unknown command "FLY", type HELP for the list` + discarded},
 		{`SET k "unclosed`, `(error) unclosed quote` + discarded},
-		{`SELECT * FROM t`, `(error) SQL can't be used inside MULTI` + discarded},
+		{`SELECT * FORM t`, `(error) syntax error at position 9: expected FROM, found "FORM"` + discarded},
 		{`VADD docs a "[1, 2]"`, `(error) VADD can't be used inside MULTI` + discarded},
 		{`CLEAR`, `(error) CLEAR can't be used inside MULTI` + discarded},
 		{`COMPACT`, `(error) COMPACT can't be used inside MULTI` + discarded},

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/ABDULRAIYAAN/vaultdb/internal/parser"
+	"github.com/ABDULRAIYAAN/vaultdb/internal/sql"
 	"github.com/ABDULRAIYAAN/vaultdb/internal/store"
 )
 
@@ -42,16 +43,41 @@ import (
 // The check happens inside the same store.Atomically call that runs the
 // queue, so no write can slip in between the check and the run. EXEC and
 // DISCARD forget the watched keys either way, like in Redis.
+//
+// SQL statements can be queued too, mixed freely with key-value commands:
+//
+//	MULTI
+//	INSERT INTO orders VALUES (7, 'pen', 2)
+//	UPDATE stock SET qty = 8 WHERE item = 'pen'
+//	INCR orders:count
+//	EXEC
+//
+// Tables are ordinary keys in the store, so the same Atomically call covers
+// them: every row, index entry and schema change of the whole group goes to
+// the log as one record, later statements see what earlier ones wrote, and
+// a SELECT in the group sees the tables as they are at that point of it.
+// Two things are extra for SQL:
+//
+//   - A statement is checked (parsed) when it's queued, so a typo spoils
+//     the transaction the same way an unknown command does. Whether the
+//     table or column exists is only known when it runs, since an earlier
+//     statement in the group may create it.
+//   - A statement that fails while running undoes its own writes, through a
+//     store savepoint, and the rest of the group still runs. One statement
+//     can write many keys, and it must not leave part of them behind.
+//
+// While a group with SQL in it runs, it also holds the SQL executor's lock,
+// so it never lands in the middle of another client's statement.
 
 // MaxQueued is the most commands one MULTI can queue. Each is kept in
 // memory until EXEC, so without a limit one client could grow the queue
 // until the server runs out.
 const MaxQueued = 10000
 
-// txCommands is every command that can be queued: the key-value commands.
-// SQL and vector commands keep extra state of their own outside the store,
-// which a transaction couldn't undo, so they aren't on it, and neither are
-// CLEAR and COMPACT.
+// txCommands is every key-value command that can be queued. SQL statements
+// can be queued too (see above). Vector commands keep extra state of their
+// own outside the store (the HNSW graph), which a transaction couldn't
+// undo, so they aren't on it, and neither are CLEAR and COMPACT.
 var txCommands = map[string]bool{
 	"SET": true, "GET": true, "GETDEL": true, "GETEX": true,
 	"MSET": true, "MSETNX": true, "MGET": true,
@@ -68,10 +94,17 @@ var txCommands = map[string]bool{
 // one goroutine at a time; each client should have its own.
 type Session struct {
 	eng    *Engine
-	multi  bool             // between MULTI and EXEC/DISCARD
-	queue  []parser.Command // what EXEC will run
-	failed bool             // a command was refused while queuing
-	watch  *store.Watch     // keys WATCHed since the last EXEC, DISCARD or UNWATCH
+	multi  bool         // between MULTI and EXEC/DISCARD
+	queue  []queued     // what EXEC will run
+	failed bool         // a command was refused while queuing
+	watch  *store.Watch // keys WATCHed since the last EXEC, DISCARD or UNWATCH
+}
+
+// queued is one line waiting for EXEC: a key-value command, or a SQL
+// statement kept as typed (sql is then not empty).
+type queued struct {
+	cmd parser.Command
+	sql string
 }
 
 // NewSession starts a session on e.
@@ -180,7 +213,10 @@ func (s *Session) unwatch() {
 // enqueue checks one line typed inside MULTI and queues it.
 func (s *Session) enqueue(line, first string) string {
 	if sqlStarts[first] {
-		return s.refuse("SQL can't be used inside MULTI")
+		if _, err := sql.Parse(line); err != nil {
+			return s.refuse(err.Error())
+		}
+		return s.add(queued{sql: line})
 	}
 	cmd, err := parser.Parse(line)
 	if err != nil {
@@ -195,10 +231,15 @@ func (s *Session) enqueue(line, first string) string {
 		}
 		return s.refuse(fmt.Sprintf("unknown command %q, type HELP for the list", cmd.Name))
 	}
+	return s.add(queued{cmd: cmd})
+}
+
+// add queues one checked line, unless the queue is full.
+func (s *Session) add(q queued) string {
 	if len(s.queue) >= MaxQueued {
 		return s.refuse(fmt.Sprintf("a transaction can hold at most %d commands", MaxQueued))
 	}
-	s.queue = append(s.queue, cmd)
+	s.queue = append(s.queue, q)
 	return "QUEUED"
 }
 
@@ -223,24 +264,43 @@ func (s *Session) reset() {
 
 // execAll runs cmds as one transaction and lists their replies. If w is
 // set and one of its keys has changed, it runs nothing and replies (nil).
-func (e *Engine) execAll(cmds []parser.Command, w *store.Watch) string {
+func (e *Engine) execAll(cmds []queued, w *store.Watch) string {
 	if len(cmds) == 0 && w == nil {
 		return "(empty)"
 	}
 	replies := make([]string, len(cmds))
 	aborted := false
-	err := e.store.Atomically(func(tx *store.Store) {
-		if w != nil && tx.Changed(w) {
-			aborted = true
-			return
-		}
-		// Only key-value commands get here, and those use nothing but the
-		// store, so an engine over tx runs them unchanged.
-		te := &Engine{store: tx}
-		for i, c := range cmds {
-			replies[i] = te.Execute(c)
-		}
-	})
+	var err error
+	run := func() {
+		err = e.store.Atomically(func(tx *store.Store) {
+			if w != nil && tx.Changed(w) {
+				aborted = true
+				return
+			}
+			// Key-value commands and SQL use nothing but the store, so an
+			// engine over tx runs them unchanged.
+			te := &Engine{store: tx, sql: sql.NewExecutor(tx)}
+			for i, c := range cmds {
+				if c.sql == "" {
+					replies[i] = te.Execute(c.cmd)
+					continue
+				}
+				sp := tx.Savepoint()
+				res, err := te.sql.Exec(c.sql)
+				if err != nil {
+					tx.RollbackTo(sp)
+					replies[i] = "(error) " + err.Error()
+					continue
+				}
+				replies[i] = sql.FormatTable(res)
+			}
+		})
+	}
+	if hasSQL(cmds) {
+		e.sql.Exclusive(run)
+	} else {
+		run()
+	}
 	switch {
 	case err != nil:
 		return "(error) the transaction failed and nothing was changed: " + err.Error()
@@ -250,6 +310,16 @@ func (e *Engine) execAll(cmds []parser.Command, w *store.Watch) string {
 		return "(empty)"
 	}
 	return numberedList(replies)
+}
+
+// hasSQL reports whether any of cmds is a SQL statement.
+func hasSQL(cmds []queued) bool {
+	for _, c := range cmds {
+		if c.sql != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // numberedList shows replies as 1) 2) 3) ..., indenting the later lines of

@@ -60,6 +60,19 @@ type Executor struct {
 // NewExecutor creates an executor on top of st.
 func NewExecutor(st Store) *Executor { return &Executor{st: st} }
 
+// Exclusive runs fn while no statement can run on e. A transaction that
+// holds SQL statements (MULTI ... EXEC) runs them on its own executor over
+// the transaction's store, and wraps the whole run in Exclusive. Without
+// it, a statement on e could be half done when the transaction starts (an
+// INSERT that has checked its primary key is free but not yet written the
+// row), and the two would step on each other. Take this lock before the
+// store's, the same order Exec uses, so the two can't deadlock.
+func (e *Executor) Exclusive(fn func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	fn()
+}
+
 // Result is what a statement returns: rows for SELECT, a message otherwise.
 type Result struct {
 	Columns []string

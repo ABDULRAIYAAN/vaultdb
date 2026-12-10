@@ -13,7 +13,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 | | |
 |---|---|
 | Code | about 11,100 lines of Go, plus 8,400 lines of tests |
-| Tests | 280 tests and 7 fuzz tests, all passing under Go's race detector |
+| Tests | 290 tests and 7 fuzz tests, all passing under Go's race detector |
 | Test coverage | 93.2% of the database packages (`internal/`) |
 | Dependencies | none: only the Go standard library |
 | Key-value reads | 597 ns per lookup at 100,000 keys, 7.7x faster than SQLite, which in turn wins every SQL query test ([details](#vaultdb-vs-sqlite)) |
@@ -23,7 +23,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 
 ## Status
 
-**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `KEYS` with Redis-style glob patterns (`KEYS user:*:name`) that only walks the keys under the pattern's fixed prefix, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands with no other client in between and save them as one crash-safe log record, with `WATCH` to cancel one if a key it depends on changed first, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `JOIN` and `LEFT JOIN` across any number of tables (hash joins, and key lookups when joining on a primary key or an indexed column), `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
+**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `KEYS` with Redis-style glob patterns (`KEYS user:*:name`) that only walks the keys under the pattern's fixed prefix, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands, SQL statements included, with no other client in between and save them as one crash-safe log record, with `WATCH` to cancel one if a key it depends on changed first, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `JOIN` and `LEFT JOIN` across any number of tables (hash joins, and key lookups when joining on a primary key or an indexed column), `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
 
 ## Quick start
 
@@ -631,7 +631,7 @@ The decoder checks everything it reads (value count, each tag against the column
 | `EXPIRETIME <key>` / `PEXPIRETIME <key>` | When the key expires, as Unix seconds (rounded down) / milliseconds. -1 if it never expires, -2 if it doesn't exist |
 | `TTL <key>` / `PTTL <key>` | Seconds (rounded up) / milliseconds left. -1 if the key never expires, -2 if it doesn't exist |
 | `PERSIST <key>` | Remove the expiry so the key stays. 1 if there was one to remove |
-| `MULTI` | Start a transaction: until `EXEC` or `DISCARD`, commands reply `QUEUED` instead of running. SQL, vector commands, `CLEAR` and `COMPACT` can't be queued |
+| `MULTI` | Start a transaction: until `EXEC` or `DISCARD`, commands reply `QUEUED` instead of running. SQL statements can be queued too; vector commands, `CLEAR` and `COMPACT` can't |
 | `EXEC` | Run every queued command as one step and reply with each one's reply, in order. No other client runs anything in between, and the changes go to the log as one record, so a crash keeps all of them or none. A command that fails while running just gets its error and the rest still run; a command refused while queuing makes `EXEC` discard the whole transaction |
 | `DISCARD` | Throw the queued commands away and leave the transaction |
 | `WATCH <key> [key ...]` | Watch keys for the next `EXEC`: if any of them is written to, by any client, or runs out of time before `EXEC`, nothing in the transaction runs and `EXEC` replies `(nil)`. Not allowed inside `MULTI`. `EXEC` and `DISCARD` stop watching either way |
@@ -915,7 +915,36 @@ Three things make it one step:
 - **One log record.** Inside the transaction, writes are applied to memory (so later commands see earlier ones) but kept back from the log. At the end they all go out as one `BATCH` record, the same kind `MSET` uses, so a crash keeps the whole transaction or none of it, and the whole group costs one fsync instead of one per command. If that last write fails (the disk is full, or the group adds up to more than a batch can hold), every change is undone in memory from the old values saved along the way, and `EXEC` replies with an error.
 - **Time stands still.** Every command in the transaction sees the same "now", so a key can't expire between the third command and the fourth.
 
-Like Redis, there are two kinds of error. A command that's wrong before it runs (an unknown command, broken quotes, or something that can't be in a transaction) is refused when you type it, and then `EXEC` throws the whole transaction away rather than run the part that was right. A command that only fails when it runs, like `RENAME` of a key that doesn't exist, gets its error in its slot and the others still happen; there is no rollback for that, the same as Redis. SQL and vector commands keep state of their own outside the key-value store, so they can't be queued yet.
+Like Redis, there are two kinds of error. A command that's wrong before it runs (an unknown command, broken quotes, or something that can't be in a transaction) is refused when you type it, and then `EXEC` throws the whole transaction away rather than run the part that was right. A command that only fails when it runs, like `RENAME` of a key that doesn't exist, gets its error in its slot and the others still happen; there is no rollback for that, the same as Redis. Vector commands keep state of their own outside the key-value store (the HNSW graph), so they can't be queued.
+
+#### SQL inside a transaction
+
+SQL statements can be queued too, mixed with key-value commands. Tables are just keys in the store, so they get the same three guarantees: every row, index entry and schema change in the group goes to the log as one record, later statements see what earlier ones wrote, and nobody else runs in between.
+
+```
+vaultdb> MULTI
+OK
+vaultdb(TX)> INSERT INTO orders VALUES (7, 'pen', 2)
+QUEUED
+vaultdb(TX)> UPDATE stock SET qty = 8 WHERE item = 'pen'
+QUEUED
+vaultdb(TX)> INCR orders:count
+QUEUED
+vaultdb(TX)> SELECT qty FROM stock WHERE item = 'pen'
+QUEUED
+vaultdb(TX)> EXEC
+1) OK, 1 row inserted
+2) OK, 1 row updated
+3) (integer) 1
+4) +-----+
+   | qty |
+   +-----+
+   | 8   |
+   +-----+
+   (1 row)
+```
+
+A statement is parsed when you queue it, so a typo like `SELECT * FORM t` spoils the transaction the same way an unknown command does. Whether the table exists is only checked when it runs, since an earlier statement in the same group might create it. One SQL statement can write many keys, so a statement that fails while running gets one thing a key-value command doesn't need: its own writes are undone. Before each statement the store marks a savepoint (`Store.Savepoint` in `internal/store/tx.go`), and if the statement fails, `RollbackTo` puts memory back to that mark and drops the log records staged since. The commands before and after it are kept, like any other error in its slot. While a transaction with SQL in it runs, it also holds the SQL executor's lock, so it can never land between another client's "is this primary key free?" check and its write.
 
 Each connection to the server (and the shell) has its own queue, so one client's `MULTI` never catches another's commands, and a client that disconnects in the middle of one leaves nothing behind. In code, the store side is `Store.Atomically` in `internal/store/tx.go`, and the queue is `engine.Session` in `internal/engine/session.go`.
 
@@ -1011,6 +1040,7 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 14d. `COPY`: duplicate a key and its expiry in one record, with `REPLACE` to overwrite
 - [x] 15. Transactions: `MULTI`, `EXEC`, `DISCARD`, run with no other client in between and saved as one `BATCH` record
 - [x] 15b. `WATCH` and `UNWATCH`: a transaction is skipped if a key it read has changed since
+- [x] 15c. SQL inside `MULTI`: statements queue next to key-value commands and commit in the same record, and a statement that fails undoes its own writes through a store savepoint
 - [x] 16. `KEYS` with glob patterns (`*`, `?`, `[a-z]`, `[^a-z]`, `\` escapes), walking only the keys under the pattern's literal prefix
 
 ## Author
