@@ -458,7 +458,7 @@ func (e *Executor) selectRows(sel Select) (Result, error) {
 }
 
 // finishSelect does everything a SELECT does after finding its rows:
-// grouping, sorting, picking columns, DISTINCT and LIMIT. A joined SELECT
+// grouping, sorting, picking columns, DISTINCT, OFFSET and LIMIT. A joined SELECT
 // uses it too, with s describing the joined rows.
 func finishSelect(sel Select, s *schema, rows []storedRow) (Result, error) {
 	if sel.HasAggregates() || len(sel.GroupBy) > 0 {
@@ -481,8 +481,11 @@ func finishSelect(sel Select, s *schema, rows []storedRow) (Result, error) {
 			return c < 0
 		})
 	}
-	if sel.Limit >= 0 && len(rows) > sel.Limit && !sel.Distinct {
-		rows = rows[:sel.Limit] // fewer rows to copy; with DISTINCT, LIMIT waits until duplicates are gone
+	if !sel.Distinct {
+		// Fewer rows to copy. With DISTINCT, OFFSET and LIMIT wait until
+		// duplicates are gone, because they count distinct rows.
+		lo, hi := page(len(rows), sel.Offset, sel.Limit)
+		rows = rows[lo:hi]
 	}
 
 	pick := make([]int, 0, len(s.Columns))
@@ -510,9 +513,8 @@ func finishSelect(sel Select, s *schema, rows []storedRow) (Result, error) {
 		res.Rows = append(res.Rows, out)
 	}
 	if sel.Distinct {
-		res.Rows = distinctRows(res.Rows)
+		res.Rows = pageRows(distinctRows(res.Rows), sel.Offset, sel.Limit)
 	}
-	res.Rows = limitRows(res.Rows, sel.Limit)
 	return res, nil
 }
 
@@ -533,11 +535,26 @@ func distinctRows(rows [][]any) [][]any {
 }
 
 // limitRows cuts rows down to the first limit of them; -1 means no limit.
-func limitRows(rows [][]any, limit int) [][]any {
-	if limit >= 0 && len(rows) > limit {
-		return rows[:limit]
+// page works out which of n rows OFFSET and LIMIT keep: rows[lo:hi]. An
+// offset past the end keeps nothing, and a limit of -1 keeps everything
+// after the offset.
+func page(n, offset, limit int) (lo, hi int) {
+	lo = min(offset, n)
+	hi = n
+	if limit >= 0 && limit < hi-lo {
+		hi = lo + limit
 	}
-	return rows
+	return lo, hi
+}
+
+// pageRows keeps the rows OFFSET and LIMIT select. No rows left is nil, the
+// same as a query that matched nothing.
+func pageRows(rows [][]any, offset, limit int) [][]any {
+	lo, hi := page(len(rows), offset, limit)
+	if lo == hi {
+		return nil
+	}
+	return rows[lo:hi]
 }
 
 // valuesKey turns a list of values into a string that is equal for two lists
@@ -577,8 +594,8 @@ type group struct {
 // encoding of those values to the group. NULLs count as equal here, so all
 // rows with a NULL dept form one group, again as in standard SQL. HAVING then
 // drops the groups whose condition is not true. Groups come back sorted by
-// their GROUP BY values unless ORDER BY says otherwise, and LIMIT counts
-// groups, not the rows inside them.
+// their GROUP BY values unless ORDER BY says otherwise, and OFFSET and LIMIT
+// count groups, not the rows inside them.
 func groupRows(sel Select, s *schema, rows []storedRow) (Result, error) {
 	// Check every name up front, so a typo is reported even with no rows.
 	groupIdx := make([]int, len(sel.GroupBy))
@@ -693,8 +710,10 @@ func groupRows(sel Select, s *schema, rows []storedRow) (Result, error) {
 		}
 		groups = sorted
 	}
-	if sel.Limit >= 0 && len(groups) > sel.Limit && !sel.Distinct {
-		groups = groups[:sel.Limit] // skip aggregating groups LIMIT would drop anyway
+	if !sel.Distinct {
+		// Skip aggregating groups OFFSET and LIMIT would drop anyway.
+		lo, hi := page(len(groups), sel.Offset, sel.Limit)
+		groups = groups[lo:hi]
 	}
 
 	res := Result{Columns: make([]string, len(sel.Items))}
@@ -722,9 +741,8 @@ func groupRows(sel Select, s *schema, rows []storedRow) (Result, error) {
 		res.Rows = append(res.Rows, out)
 	}
 	if sel.Distinct {
-		res.Rows = distinctRows(res.Rows)
+		res.Rows = pageRows(distinctRows(res.Rows), sel.Offset, sel.Limit)
 	}
-	res.Rows = limitRows(res.Rows, sel.Limit)
 	return res, nil
 }
 

@@ -485,7 +485,13 @@ func selectSteps(x Select) []string {
 	if x.Distinct {
 		after = append(after, "drop duplicate rows")
 	}
-	if x.Limit >= 0 {
+	if x.Offset > 0 {
+		after = append(after, fmt.Sprintf("skip the first %d", x.Offset))
+	}
+	switch {
+	case x.Limit >= 0 && x.Offset > 0:
+		after = append(after, fmt.Sprintf("keep the next %d", x.Limit))
+	case x.Limit >= 0:
 		after = append(after, fmt.Sprintf("keep the first %d", x.Limit))
 	}
 	return after

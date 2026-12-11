@@ -19,7 +19,8 @@ import (
 //	CREATE INDEX name ON t (col)  |  DROP INDEX name  |  SHOW INDEXES
 //	INSERT INTO t [(col, ...)] VALUES (expr, ...), ...
 //	SELECT * | item, ... FROM t [[AS] alias] [join ...] [WHERE expr]
-//	       [GROUP BY col, ...] [HAVING expr] [ORDER BY col|agg [ASC|DESC]] [LIMIT n]
+//	       [GROUP BY col, ...] [HAVING expr] [ORDER BY col|agg [ASC|DESC]]
+//	       [LIMIT n] [OFFSET m]   (LIMIT and OFFSET in either order)
 //	       join: [INNER | LEFT [OUTER]] JOIN t [[AS] alias] ON expr
 //	       item: col | agg
 //	       col:  name | table.name | alias.name
@@ -389,16 +390,37 @@ func (p *parser) selectStmt() (Statement, error) {
 			}
 		}
 	}
-	if p.acceptKeyword("LIMIT") {
-		t := p.peek()
-		n, convErr := strconv.Atoi(t.Text)
-		if t.Kind != TokNumber || convErr != nil || n < 0 {
-			return nil, p.errorf("LIMIT needs a whole number, found %s", describe(t))
+	// LIMIT and OFFSET may come in either order, as in Postgres, and
+	// OFFSET is a word rather than a keyword so a column called "offset"
+	// keeps working.
+	seenLimit, seenOffset := false, false
+	for {
+		switch {
+		case !seenLimit && p.acceptKeyword("LIMIT"):
+			seenLimit = true
+			if st.Limit, err = p.count("LIMIT"); err != nil {
+				return nil, err
+			}
+		case !seenOffset && p.acceptWord("OFFSET"):
+			seenOffset = true
+			if st.Offset, err = p.count("OFFSET"); err != nil {
+				return nil, err
+			}
+		default:
+			return st, nil
 		}
-		p.next()
-		st.Limit = n
 	}
-	return st, nil
+}
+
+// count reads the whole number after LIMIT or OFFSET.
+func (p *parser) count(clause string) (int, error) {
+	t := p.peek()
+	n, err := strconv.Atoi(t.Text)
+	if t.Kind != TokNumber || err != nil || n < 0 {
+		return 0, p.errorf("%s needs a whole number, found %s", clause, describe(t))
+	}
+	p.next()
+	return n, nil
 }
 
 // aggregateFuncs are the functions allowed in a select list. Only COUNT is a
@@ -619,9 +641,10 @@ func (p *parser) optionalWhere() (Expr, error) {
 }
 
 // joinWords can't be an alias, because they are what may follow a table in
-// FROM. They are words rather than keywords (see acceptWord), so columns
-// called "left" or "on" keep working.
-var joinWords = map[string]bool{"JOIN": true, "INNER": true, "LEFT": true, "RIGHT": true, "FULL": true, "OUTER": true, "CROSS": true, "ON": true, "AS": true, "USING": true}
+// FROM (OFFSET too, as in SELECT * FROM t OFFSET 5). They are words rather
+// than keywords (see acceptWord), so columns called "left" or "on" keep
+// working.
+var joinWords = map[string]bool{"JOIN": true, "INNER": true, "LEFT": true, "RIGHT": true, "FULL": true, "OUTER": true, "CROSS": true, "ON": true, "AS": true, "USING": true, "OFFSET": true}
 
 // tableRef reads "students", "students s" or "students AS s".
 func (p *parser) tableRef() (table, alias string, err error) {

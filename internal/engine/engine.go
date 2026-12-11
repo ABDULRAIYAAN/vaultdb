@@ -84,6 +84,7 @@ SQL (tables are stored as keys under sql:):
   CREATE TABLE students (id INT PRIMARY KEY, name TEXT, gpa FLOAT, active BOOL)
   INSERT INTO students VALUES (1, 'Ali', 3.5, TRUE), (2, 'Sara', 3.8, FALSE)
   SELECT name, gpa FROM students WHERE gpa > 3.6 ORDER BY gpa DESC LIMIT 10
+  SELECT name FROM students ORDER BY id LIMIT 10 OFFSET 20   (rows 21 to 30: one page)
   SELECT * FROM students WHERE id IN (1, 2)  |  ... WHERE name LIKE 'A%'
   SELECT name FROM students WHERE gpa BETWEEN 3.5 AND 4  |  ... WHERE id NOT BETWEEN 1 AND 2
   SELECT COUNT(*), AVG(gpa), MAX(gpa) FROM students WHERE active = TRUE

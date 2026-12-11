@@ -13,7 +13,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 | | |
 |---|---|
 | Code | about 11,100 lines of Go, plus 8,400 lines of tests |
-| Tests | 296 tests and 7 fuzz tests, all passing under Go's race detector |
+| Tests | 302 tests and 7 fuzz tests, all passing under Go's race detector |
 | Test coverage | 93.0% of the database packages (`internal/`) |
 | Dependencies | none: only the Go standard library |
 | Key-value reads | 597 ns per lookup at 100,000 keys, 7.7x faster than SQLite, which in turn wins every SQL query test ([details](#vaultdb-vs-sqlite)) |
@@ -23,7 +23,7 @@ The goal is to understand how real databases (Redis, Postgres, Bitcask, LevelDB,
 
 ## Status
 
-**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `KEYS` with Redis-style glob patterns (`KEYS user:*:name`) that only walks the keys under the pattern's fixed prefix, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands, SQL statements included, with no other client in between and save them as one crash-safe log record, with `WATCH` to cancel one if a key it depends on changed first, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT`, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `JOIN` and `LEFT JOIN` across any number of tables (hash joins, and key lookups when joining on a primary key or an indexed column), `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), every statement that writes (a multi-row `INSERT`, an `UPDATE` of a thousand rows, a `DROP TABLE`) all or nothing and saved as one log record, all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
+**v1.0.0.** VaultDB finds data by meaning (vector similarity search with an HNSW index built from scratch), powers a chat-with-your-documents assistant that works with 11 AI providers, runs as a network server that many clients can use at once, keeps keys with a time to live (`SET ... EX`, `EXPIRE`, `TTL`, `PERSIST`, or a set moment with `EXAT` and `EXPIREAT`) whose deadlines survive restarts, with `NX`/`XX` for set-if-missing and set-if-exists, `NX`/`XX`/`GT`/`LT` on `EXPIRE` to only add, replace, extend or shorten an expiry, `GET` to swap a value and get the old one back, and `GETDEL`/`GETEX` to read a key and delete it or change its expiry in one step, has atomic counters (`INCR`, `DECR`, `INCRBY`, `DECRBY`, and `INCRBYFLOAT` for decimals) that never lose an update when many clients count at once, string commands (`APPEND`, `SETRANGE`, `STRLEN`, `GETRANGE`) that grow, patch and slice a value without a read-then-write race, multi-key `MSET`, `MSETNX` and `MGET` that write a group of keys all or nothing (one log record, so a crash can't keep half), `RENAME` and `RENAMENX` that move a key and its expiry to a new name in one crash-safe step, `COPY` that duplicates a key, expiry included, `KEYS` with Redis-style glob patterns (`KEYS user:*:name`) that only walks the keys under the pattern's fixed prefix, `DEL` of many keys at once that deletes all of them or none, transactions (`MULTI`, `EXEC`, `DISCARD`) that run a group of commands, SQL statements included, with no other client in between and save them as one crash-safe log record, with `WATCH` to cancel one if a key it depends on changed first, and speaks SQL: tables, typed columns, primary keys, `WHERE` (with `IN`, `LIKE` and `BETWEEN`), `ORDER BY`, `LIMIT` and `OFFSET` for reading a result one page at a time, `DISTINCT`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, also over distinct values) with `GROUP BY` and `HAVING`, `JOIN` and `LEFT JOIN` across any number of tables (hash joins, and key lookups when joining on a primary key or an indexed column), `UPDATE` and `DELETE`, secondary indexes (`CREATE INDEX`), a small query planner that turns conditions on the primary key or an indexed column into key lookups and B-tree range walks (with `EXPLAIN` to show the plan), every statement that writes (a multi-row `INSERT`, an `UPDATE` of a thousand rows, a `DROP TABLE`) all or nothing and saved as one log record, all stored as compact binary rows under ordinary keys in a B-tree and saved to a checksummed, crash-safe, self-compacting log.
 
 ## Quick start
 
@@ -292,7 +292,7 @@ vaultdb> SELECT name, gpa FROM students WHERE gpa > 3.5 ORDER BY gpa DESC
 (2 rows)
 ```
 
-Supported: `CREATE TABLE`, `DROP TABLE`, `SHOW TABLES`, `CREATE INDEX`, `DROP INDEX`, `SHOW INDEXES`, `INSERT` (several rows at once, optional column list), `SELECT` (columns, `*`, `DISTINCT`, aggregates, `JOIN` and `LEFT JOIN` with table aliases, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY ... ASC|DESC`, `LIMIT`), `UPDATE ... SET ... WHERE`, `DELETE ... WHERE`, `EXPLAIN` (for `SELECT`, `UPDATE` and `DELETE`). Types: `INT`, `FLOAT`, `TEXT`, `BOOL`, plus `NULL`. Conditions: `= != <> < <= > >=`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`, `[NOT] IN (...)`, `[NOT] LIKE`, `[NOT] BETWEEN ... AND ...` and brackets.
+Supported: `CREATE TABLE`, `DROP TABLE`, `SHOW TABLES`, `CREATE INDEX`, `DROP INDEX`, `SHOW INDEXES`, `INSERT` (several rows at once, optional column list), `SELECT` (columns, `*`, `DISTINCT`, aggregates, `JOIN` and `LEFT JOIN` with table aliases, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY ... ASC|DESC`, `LIMIT`, `OFFSET`), `UPDATE ... SET ... WHERE`, `DELETE ... WHERE`, `EXPLAIN` (for `SELECT`, `UPDATE` and `DELETE`). Types: `INT`, `FLOAT`, `TEXT`, `BOOL`, plus `NULL`. Conditions: `= != <> < <= > >=`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`, `[NOT] IN (...)`, `[NOT] LIKE`, `[NOT] BETWEEN ... AND ...` and brackets.
 
 ### IN and LIKE
 
@@ -437,6 +437,44 @@ vaultdb> SELECT COUNT(*), COUNT(DISTINCT dept) FROM students
 - It works on grouped results too: `SELECT DISTINCT COUNT(*) FROM students GROUP BY dept` lists each group size once. `COUNT(*)` can't take `DISTINCT`; name a column instead.
 
 How it runs: each result row is turned into a map key (the JSON text of its values) and only rows whose key hasn't been seen are kept, so the order from `ORDER BY` is preserved. Aggregates keep a small set of the values they've already used and skip repeats.
+
+### LIMIT and OFFSET
+
+```
+vaultdb> SELECT name, price FROM products ORDER BY price LIMIT 3
++----------+-------+
+| name     | price |
++----------+-------+
+| 'eraser' | 0.75  |
+| 'pen'    | 1.5   |
+| 'marker' | 2.0   |
++----------+-------+
+(3 rows)
+vaultdb> SELECT name, price FROM products ORDER BY price LIMIT 3 OFFSET 3
++------------+-------+
+| name       | price |
++------------+-------+
+| 'ruler'    | 2.25  |
+| 'folder'   | 3.0   |
+| 'notebook' | 4.0   |
++------------+-------+
+(3 rows)
+vaultdb> EXPLAIN SELECT name FROM products ORDER BY price LIMIT 3 OFFSET 3
+1. full scan of products
+2. sort by price
+3. skip the first 3
+4. keep the next 3
+```
+
+`OFFSET m` skips the first `m` rows and `LIMIT n` keeps the next `n`, so page `p` of a list with `n` rows per page is `LIMIT n OFFSET (p - 1) * n`. They run last, after `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` and `DISTINCT`.
+
+- They can be written in either order (`OFFSET 20 LIMIT 10` works too, as in Postgres), and `OFFSET` works on its own: `OFFSET 5` is every row after the first five.
+- An offset past the end gives no rows, not an error.
+- With `GROUP BY` they count groups, and with `DISTINCT` they count rows after duplicates are removed, so pages never repeat a value.
+- Without `ORDER BY` rows come in primary key order, but `ORDER BY` is what makes pages mean something. The sort is stable, so rows that tie on the sort column come out in the same order every time and the pages still line up.
+- `OFFSET` isn't a reserved word, so a column called `offset` keeps working.
+
+How it runs: the rows are found and sorted as usual, then cut to the window `rows[offset : offset+limit]`. When there's no `DISTINCT`, the cut happens before the select list is built (and before groups are aggregated), so rows that won't be shown are never copied. The rows before the offset still have to be found and sorted, so a deep page costs about as much as reading everything up to it, the same trade-off Postgres and SQLite make with `OFFSET`.
 
 ### JOIN
 
@@ -1027,6 +1065,7 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 10b. A simple query planner: primary key conditions joined by `AND` become key lookups and range walks, `EXPLAIN` shows the plan
 - [x] 10c. Secondary indexes (`CREATE INDEX`), so the planner can use columns other than the primary key
 - [x] 10d. Joins: `JOIN` and `LEFT JOIN ... ON` with table aliases and `table.column` names, run as hash joins or key lookups, with single-table conditions pushed down to the planner
+- [x] 10e. `OFFSET` for paging through results, in either order with `LIMIT`, counting groups and distinct rows, shown in `EXPLAIN`
 - [x] 11. Expiring keys: `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL`, `PERSIST`, with deadlines saved in the log
 - [x] 11b. `SET` options: `EX`/`PX` (value and expiry in one crash-safe record), `KEEPTTL`, `NX`/`XX`
 - [x] 11c. Absolute deadlines (`SET ... EXAT`/`PXAT`, `EXPIREAT`, `PEXPIREAT`, `EXPIRETIME`, `PEXPIRETIME`) and `SET ... GET`

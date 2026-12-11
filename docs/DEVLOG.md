@@ -628,3 +628,25 @@ Speed: in memory an `INSERT` costs about 3 to 6% more (the undo list). On a sync
 README numbers: 296 tests and 7 fuzz tests, 93.0% coverage.
 
 Next: the playground's WebAssembly build still needs a rebuild to pick up SQL in `MULTI` and today's change.
+
+## 2026-12-11: OFFSET for paging through results
+
+`LIMIT` could give me the first page of a result but never the second one. Every app that shows a list ("next 20 products", a table with page numbers) needs that, so today `SELECT` got `OFFSET`:
+
+```
+SELECT name, price FROM products ORDER BY price LIMIT 3 OFFSET 3   -- page 2
+```
+
+What I built:
+
+- **Parsing.** `LIMIT n` and `OFFSET m` can come in either order, and `OFFSET` also works alone, the way Postgres does it. I made `OFFSET` a word instead of a keyword, like `JOIN` and `ON`, so an existing column called `offset` doesn't suddenly break. The catch was table aliases: `FROM t OFFSET 5` would have read `OFFSET` as an alias for `t`, so it went into the list of words that can't be an alias. `FROM t AS offset` still works. The whole-number check that `LIMIT` had is now a small `count` helper both use, so a bad `OFFSET` gets the same kind of error.
+- **Running.** A new `page(n, offset, limit)` function works out the window `rows[lo:hi]`, with an offset past the end meaning no rows. The old code cut to `LIMIT` early when there was no `DISTINCT` and then called `limitRows` again at the end, which was harmless for a limit but would skip rows twice with an offset. So now the cut happens in exactly one place: early (before the select list is built, or before groups are aggregated) when there's no `DISTINCT`, and after duplicates are removed when there is, because then `OFFSET` has to count distinct rows.
+- **EXPLAIN** shows the two steps: "skip the first 20", then "keep the next 10".
+
+Tests: parsing in both orders, `OFFSET` alone, errors (`OFFSET -1`, `OFFSET 1.5`, two `OFFSET`s), a column and an alias called `offset`, and running it on plain, aggregate, grouped, `DISTINCT` and joined queries, plus `EXPLAIN`. The one I like most reads four different queries one page at a time, for every page size from 1 to past the end, and checks the pages glued back together are exactly the full result, then tries 50 random `LIMIT`/`OFFSET` pairs per query against slicing the full result by hand. I broke the code four ways on purpose (ignoring the offset for groups, for plain rows, paging before `DISTINCT`, and an off-by-one) and every one failed. The first time, the page test looped forever instead of failing, because a query that ignores `OFFSET` never runs out of rows, so it now stops with an error once the offset is past the end.
+
+One honest limit, written in the README: the rows before the offset still have to be found and sorted, so a deep page costs about as much as reading everything up to it. That's how `OFFSET` works in Postgres and SQLite too.
+
+README numbers: 302 tests and 7 fuzz tests, 93.0% coverage.
+
+Next: the playground's WebAssembly build still needs a rebuild for SQL in `MULTI`, all-or-nothing statements and now `OFFSET`.

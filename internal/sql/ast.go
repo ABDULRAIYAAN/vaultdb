@@ -79,6 +79,11 @@ type Insert struct {
 //
 //	SELECT DISTINCT dept FROM students
 //
+// OFFSET skips rows before LIMIT starts counting, which is how a result is
+// read one page at a time:
+//
+//	SELECT name FROM students ORDER BY id LIMIT 10 OFFSET 20   -- page 3
+//
 // JOIN adds more tables, each matched to the rows so far by its ON condition:
 //
 //	SELECT s.name, e.course FROM students s JOIN enrollments e ON e.student_id = s.id
@@ -98,6 +103,7 @@ type Select struct {
 	OrderAgg *Aggregate // ORDER BY COUNT(*): sort groups by an aggregate instead
 	Desc     bool
 	Limit    int // -1 means no limit
+	Offset   int // rows to skip before LIMIT starts counting; 0 skips none
 }
 
 // Join is one "[INNER | LEFT] JOIN table [alias] ON condition" in a SELECT.
