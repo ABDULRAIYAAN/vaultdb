@@ -650,3 +650,21 @@ One honest limit, written in the README: the rows before the offset still have t
 README numbers: 302 tests and 7 fuzz tests, 93.0% coverage.
 
 Next: the playground's WebAssembly build still needs a rebuild for SQL in `MULTI`, all-or-nothing statements and now `OFFSET`.
+
+## 2026-12-12: Playground catches up again, with a paging and orders example
+
+Three entries in a row ended with "the playground's WebAssembly build still needs a rebuild", so today I did it. The live site was still on the December 7th engine: typing `SELECT ... OFFSET 2` gave a syntax error, `INSERT` after `MULTI` was refused, and the docs assistant (which searches the README and code baked into the `.wasm`) had never seen any of it.
+
+What changed:
+
+- **A new example, "Paging and SQL in MULTI".** It makes a `products` table, reads it two rows at a time with `LIMIT 2` and then `LIMIT 2 OFFSET 2`, and then places an order inside one transaction: `INSERT INTO orders`, `UPDATE products` to lower the stock, and `INCR orders:count`, all queued and run by one `EXEC`. It ends with a `JOIN` of orders and products so you can see the order and the new stock side by side. That's the "insert the order, lower the stock, bump a counter" case that was the whole reason for SQL in `MULTI`, so it seemed like the right thing to show.
+- **Rebuilt `web/dist`** from today's code. The engine is 6.3 MB (1.7 MB gzipped), about 20 KB more gzipped than before. `wasm_exec.js` didn't change.
+- **README:** a roadmap line. I updated the README before building the engine, because the `.wasm` embeds the README for the docs assistant and I wanted the new line in there too.
+
+How I checked it: `go test ./web` runs the new example against the real engine, alone and after all the others in one database (so `products` and `orders` can't clash with an earlier example's tables), and failed until I re-ran `npm run build`, which is exactly what it's for. Then I served `web/dist` locally, opened it in headless Chromium, clicked all eight buttons in order, and got zero `(error)` replies and no console errors. I also ran the same `OFFSET` query against the old build to make sure the new one is really different (the old one gives a syntax error), and asked the docs assistant about `LIMIT` and `OFFSET`; its sources now include the new `page()` function in `internal/sql/exec.go`.
+
+One thing I noticed: asking the assistant "How do I use OFFSET" ranks `SETRANGE`'s offset code first, because it's a plain word match. Rewording the question to mention `SELECT` and `LIMIT` finds the right code. The ranking could use a small boost for README sections, but that's a separate job.
+
+README numbers are unchanged (no new test functions; the new example is a subtest of the existing one).
+
+Next: arithmetic in `UPDATE ... SET`. The example had to write `SET stock = 8` because `SET stock = stock - 2` is a syntax error today, and that's the first thing anyone would try.

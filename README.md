@@ -1060,6 +1060,7 @@ A rename within one folder is **atomic**: at every moment the path holds either 
 - [x] 8c. v1.0 release: SQLite comparison, client tests, race-checked CI, three-valued `AND`/`OR`
 - [x] 8d. Playground rebuilt with everything since v1.0 (expiring keys, counters, string and multi-key commands, indexes, `EXPLAIN`), plus two new examples
 - [x] 8e. Playground rebuilt again with transactions, `WATCH`, joins and `KEYS` patterns, two new examples, and every example checked against the engine by `go test`
+- [x] 8f. Playground rebuilt with SQL inside `MULTI`, all-or-nothing SQL writes and `OFFSET`, plus an example that pages through a table and places an order in one transaction
 - [ ] 9. Custom domain for the playground
 - [x] 10a. Binary row format: SQL scans 3 to 5x faster, old JSON rows still readable
 - [x] 10b. A simple query planner: primary key conditions joined by `AND` become key lookups and range walks, `EXPLAIN` shows the plan

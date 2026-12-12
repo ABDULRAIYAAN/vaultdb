@@ -88,5 +88,22 @@
       "SELECT t.name FROM teams t LEFT JOIN players p ON p.team_id = t.id WHERE p.id IS NULL",
       "EXPLAIN SELECT p.name, t.name FROM players p JOIN teams t ON t.id = p.team_id"
     ]
+  },
+  {
+    "title": "Paging and SQL in MULTI",
+    "hint": "OFFSET pages, then SQL inside MULTI/EXEC",
+    "cmds": [
+      "CREATE TABLE products (id INT PRIMARY KEY, name TEXT, price FLOAT, stock INT)",
+      "INSERT INTO products VALUES (1, 'Pen', 1.5, 40), (2, 'Notebook', 4.0, 25), (3, 'Mug', 8.5, 10), (4, 'Lamp', 22.0, 5), (5, 'Bag', 35.0, 3)",
+      "SELECT name, price FROM products ORDER BY price LIMIT 2",
+      "SELECT name, price FROM products ORDER BY price LIMIT 2 OFFSET 2",
+      "CREATE TABLE orders (id INT PRIMARY KEY, product_id INT, qty INT)",
+      "MULTI",
+      "INSERT INTO orders VALUES (1, 3, 2)",
+      "UPDATE products SET stock = 8 WHERE id = 3",
+      "INCR orders:count",
+      "EXEC",
+      "SELECT o.id, p.name, o.qty, p.stock FROM orders o JOIN products p ON p.id = o.product_id"
+    ]
   }
 ]
